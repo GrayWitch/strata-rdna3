@@ -31,6 +31,15 @@
 
 [吞吐、首 token 与端到端时间](benchmarks/rx7900xt-20261215/README.md) · [三轮均值 CSV](benchmarks/rx7900xt-20261215/summary.csv) · [逐轮记录 CSV](benchmarks/rx7900xt-20261215/rounds.csv)
 
+### GSQ IQ3_XXS：32K 与约 64K 历史记录
+
+| 输入档位 | 实际输入（tokens） | 首 token 等待 | 生成速度 | 信息召回 |
+|---|---:|---:|---:|---:|
+| 32K | 32,768 | 9.34 秒 | 259.8 tok/s | 3/3 |
+| ≈64K | 65,024 | 18.38 秒 | 240.6 tok/s | 3/3 |
+
+这两档来自本机较早的 Windows HIP 构建，每档仅测一轮。使用 Q8 PLE、INT8 KV 和 MTP 4，关闭思考及提示缓存，固定生成 256 tokens。**不是当前优化版的三轮成绩**，不能与上面的 `xhigh` 数据直接比较或据此计算提速。
+
 ### 本机测试环境
 
 | 项目 | 配置 |
