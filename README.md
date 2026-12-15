@@ -4,6 +4,16 @@
 
 [RDNA3 原作者说明（英文）](README.nicejunjie.md) · [Strata 中文说明](README.zh-CN.md) · [Windows 部署示例](tools/hip/windows_local/README.md) · [三轮实测明细](benchmarks/rx7900xt-20261215/README.md) · [许可证](LICENSE)
 
+## 测试模型与来源
+
+| 模型 | 实测量化版本 | Hugging Face 仓库 |
+|---|---|---|
+| GSQ | `IQ3_XXS` | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| Swift | `IQ3_S` | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| Unsloth | `UD-IQ4_XS`、`UD-Q4_K_XL` | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
+
+下表中的两款 Unsloth 量化版本来自同一仓库，性能数据分别统计。
+
 ## 长上下文实测
 
 **GSQ 在 128K 下生成最快（207.71 tok/s），Swift 在接近 256K 下生成最快（185.68 tok/s）。** 主要收益来自生成阶段。输入很长、答案很短时，等待时间主要花在读入上：接近 256K 时 GSQ 与 Swift 的整题耗时反而分别增加了 0.39 和 0.40 秒。
