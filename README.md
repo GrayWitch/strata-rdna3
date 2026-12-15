@@ -12,7 +12,7 @@
 | Swift | `IQ3_S` | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) |
 | Unsloth | `UD-IQ4_XS`、`UD-Q4_K_XL` | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
 
-下表中的两款 Unsloth 量化版本来自同一仓库，性能数据分别统计。
+复现下表时，GSQ 和 Swift 的主分片搭配 `Q8_0` 格式的 n-gram 表（PLE），两个 Unsloth 版本搭配 `IQ4_NL`。原始第二分片若是 `BF16`，导入器会保留它。即使使用相同的计算内核，不同 PLE 的输出和速度也可能不同。
 
 ## 长上下文实测
 
@@ -30,6 +30,17 @@
 48 次长请求均取回全部三条事实，24 对输入、思考内容和答案的哈希及输出长度一致。**这只说明这组测试没有观察到输出变化**，不代表通过了上游完整评测或能保证所有任务的质量。部分对照复用同日同机记录，并非全部交错运行。
 
 [吞吐、首 token 与端到端时间](benchmarks/rx7900xt-20261215/README.md) · [三轮均值 CSV](benchmarks/rx7900xt-20261215/summary.csv) · [逐轮记录 CSV](benchmarks/rx7900xt-20261215/rounds.csv)
+
+### 可选：加快 GSQ 和 Swift 读取长文
+
+Windows 启动器新增[快速预填充入口](tools/hip/windows_local/README.md)。常规入口仍用 2048，快速入口将预填充上限设为 4096，保留内置 MTP 4 与原有 KV 精度。此处是单独的三轮对照，测的是读入提示词的速度，不能叠加到上面的生成速度上。
+
+| 模型 | 131,072 token 首次响应（2048 → 4096） | 259,475 token 首次响应（2048 → 4096） | 259,475 token 预填充吞吐变化 |
+|---|---:|---:|---:|
+| GSQ IQ3_XXS | 43.18 → 34.91 秒 | 93.35 → 74.59 秒 | +25.20% |
+| Swift IQ3_S | 46.47 → 36.26 秒 | 100.62 → 77.48 秒 | +29.92% |
+
+同机、Q8_0 PLE、262,144 上限，首 token 时间不含服务加载。快速组 12 次长文检索均取回全部目标，但最终回答与常规组不逐字相同，因此不作为默认设置。
 
 ### GSQ IQ3_XXS：32K 与约 64K 历史记录
 
@@ -55,7 +66,7 @@
 
 - **GSQ / Swift**：按专家量化类型选择 IQ 计算路径。GSQ 开启融合 gate-up，Swift 使用专属预填充 tile；两者启用快速 KV 流式读取。
 - **Unsloth**：IQ4_XS 使用 UD4 模式 2，Q4_K_XL 调整 Q4F 工作块数量。不同模型不共用同一套开关。
-- **Windows**：增加 AMD 监控适配、中文界面、本地模型导入和启动示例。部署入口核对模型名称及 40 层专家类型，未匹配时沿用通用配置。
+- **Windows**：增加 AMD 监控适配、中文界面、本地模型导入和启动示例。[Windows 启动器](tools/hip/windows_local/README.md) 按 HIP 设备、GGUF 结构和 40 层专家索引选择配置，不再要求特定模型名或目录名。未匹配则提示原因并使用通用配置。
 
 这是源码仓库，不附带模型、安装包、个人配置或两套实测二进制。先看 [AMD HIP 构建说明](docs/AMD_HIP.md) 和 [RDNA3 构建与调优说明](README.nicejunjie.md)。[本地部署示例](tools/hip/windows_local/) 的 `core.py` 给出各模型的参数与引擎布局。`tools/hip/launch_*.py` 是开发时的实验脚本，带有固定路径及构建哈希检查，不是通用安装程序；不要将上游预编译发行包当作本分支的优化构建。
 

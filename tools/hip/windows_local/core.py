@@ -45,39 +45,51 @@ def add(main,ple):
  log('导入完成：'+name)
 
 def config(key,ctx=106496,spec=4,effort='xhigh'):
+ saved_path=sys.path[:]
+ try:
+  sys.path.insert(0,str(FRONT))
+  from tools.gguf_reader import GGUFFile
+  sys.path.insert(0,str(ROOT))
+  from model_profiles import select_profile
+  from hip_device import probe_device
+ finally:sys.path[:]=saved_path
  folder=MODELS/key
  if folder.resolve().parent!=MODELS.resolve():raise ValueError('无效目录')
  info=json.loads((folder/'model.json').read_text(encoding='utf-8-sig'))
- pack=folder/('gsq-native-pack' if key=='GSQ' else 'pack'); native=folder/('qwen4-gsq-trunk40.gguf' if key=='GSQ' else 'trunk.gguf');mtp=folder/('mtp-q4-from-gsq' if key=='GSQ' else 'mtp')
- paths={'--pack':pack,'--native':native,'--native-dense-gguf':native,'--ple-gguf':folder/'ple.gguf','--expert-profile':FRONT/'data/qwen4-prior-profile.bin','--mtp':mtp,'--mtp-draft-vocab':FRONT/'data/draft_vocab.bin'}
- # 摘要按 native_experts.txt 每层的 layer:gu_type:d_type 序列计算，避免仅凭目录名误套参数。
- profile={
-  ('GSQ','Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0'):('a6689fbeb610b0485a81e2ba9deca96cb0368af702270d568018255da3afbe96','10240','bin/strata.exe',{'STRATA_GFX1100_IQ_AUTO':'1','STRATA_GFX1100_KV_FAST':'1','STRATA_GFX1100_GU_FAST':'1','STRATA_DF_PLE':'1'}),
-  ('Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0','Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0'):('6da9f92f1423af397e80a01e7dcad87953c7b63cbf2c9e92b0d8d3e8659880fd','9213','bin/strata.exe',{'STRATA_GFX1100_IQ_AUTO':'1','STRATA_GFX1100_KV_FAST':'1','STRATA_GFX1100_PF_TILE':'5','STRATA_DF_PLE':'1'}),
-  ('Qwen4-35B-A3B-UD-IQ4_XS-IQ4_NL','Qwen4-35B-A3B-UD-IQ4_XS-IQ4_NL'):('40ca14b7138ca435d51c81bf6b5f083c51107ebac833d839744ebed1da2d59b3','7000','bin/ud4/strata.exe',{'STRATA_GFX1100_KV_FAST':'1','STRATA_DF_PLE':'1','STRATA_ADAPT_OVERLAP':'0','STRATA_GFX1100_UD4':'2'}),
-  ('Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL','Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL'):('f171c88ec43cc96a9cbcdd3b1c5d68cba7732cc2cf63263c449dcaa97c1002ad','4800','bin/ud4/strata.exe',{'STRATA_GFX1100_KV_FAST':'1','STRATA_DF_PLE':'1','STRATA_ADAPT_OVERLAP':'0','STRATA_Q4F_BLOCKS':'256'})}
- selected=profile.get((key,info.get('name')))
- if selected:
-  import hashlib
-  rows=[]
-  for line in (pack/'native_experts.txt').read_text(encoding='utf-8-sig').splitlines():
-   fields=line.split()
-   if fields and not fields[0].startswith('#'):
-    try: rows.append('%d:%d:%d'%(int(fields[0]),int(fields[1]),int(fields[2])))
-    except (ValueError,IndexError): rows=[];break
-  digest=hashlib.sha256('\n'.join(rows).encode('ascii')).hexdigest()
-  if len(rows)!=40 or digest!=selected[0]:selected=None
- cache=selected[1] if selected else 'auto'
- args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill','2048','--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(int(spec)),'--spec-min-p','0.5','--mtp-q4','proj']
- if selected:
-  args+=['--suffix-draft','0']
-  exe=ROOT/selected[2];cwd=exe.parent; env=dict(selected[3])
- else:
-  exe=ROOT/'bin/strata.exe';cwd=ROOT/'bin';env={}
+ standard=(folder/'pack',folder/'trunk.gguf',folder/'mtp')
+ legacy=(folder/'gsq-native-pack',folder/'qwen4-gsq-trunk40.gguf',folder/'mtp-q4-from-gsq')
+ standard_complete=standard[0].is_dir() and standard[1].is_file() and standard[2].is_dir()
+ legacy_complete=legacy[0].is_dir() and legacy[1].is_file() and legacy[2].is_dir()
+ if standard_complete:pack,native,mtp=standard
+ elif legacy_complete:pack,native,mtp=legacy
+ else:pack,native,mtp=standard
+ ple=folder/'ple.gguf'
+ paths={'--pack':pack,'--native':native,'--native-dense-gguf':native,'--ple-gguf':ple,'--expert-profile':FRONT/'data/qwen4-prior-profile.bin','--mtp':mtp,'--mtp-draft-vocab':FRONT/'data/draft_vocab.bin'}
+ device=probe_device(ROC/'bin'/'amdhip64_7.dll')
+ gpu_mib=device.get('gpu_mib') if device and device.get('supported') else None
+ selected,reason=select_profile(native,pack,ple,mtp,GGUFFile,gpu_mib)
+ if selected and not (ROOT/selected['exe']).is_file():reason='专用引擎不存在：'+selected['exe'];selected=None
+ prefill=2048
+ if os.environ.get('STRATA_LOCAL_IQ3_PREFILL_4096')=='1':
+  rejected=[]
+  if not selected or selected.get('id') not in {'gsq','swift'}:rejected.append('需要已验证的 gsq 或 swift profile')
+  if selected and selected.get('ple_type')!='Q8_0':rejected.append('PLE 类型必须为 Q8_0')
+  if int(ctx) not in {131072,262144}:rejected.append('ctx 必须为 131072 或 262144')
+  if int(spec)!=4:rejected.append('spec 必须为 4')
+  if rejected:reason+='；4096 prefill 请求未启用：'+'；'.join(rejected)
+  else:
+   prefill=4096
+   reason+='；已按显式环境变量启用 4096 prefill（PLE=Q8_0，ctx=%s，spec=4）'%int(ctx)
+ cache=selected['cache'] if selected else 'auto'
+ args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(int(spec)),'--spec-min-p','0.5','--mtp-q4','proj']
+ if selected:args+=['--suffix-draft','0'];exe=ROOT/selected['exe'];cwd=exe.parent;env=dict(selected.get('env',{}))
+ else:exe=ROOT/'bin/strata.exe';cwd=ROOT/'bin';env={}
  for p in [*paths.values(),pack/'tokenizer/tokenizer.json',pack/'native_experts.txt',mtp/'experts.bin',exe]:
   if not p.exists():raise FileNotFoundError(str(p))
  env['STRATA_ARENA_PIN_GIB']='8'
- return dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(ROOT/'cache'/key),pin_dir=str(ROOT/'pins'/key),env=env)
+ cache_root=ROOT/'cache-pf4096' if prefill==4096 else ROOT/'cache'
+ pin_root=ROOT/'pins-pf4096' if prefill==4096 else ROOT/'pins'
+ return dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
 
 def read_api_key():
  path=ROOT/'api_key.txt'
@@ -89,25 +101,36 @@ def read_api_key():
   raise ValueError('api_key.txt 需要一行有效的 API Key，不能是 none，也不能包含空格或逗号。')
  return key
 
+def engine_environment(api_key,profile_env):
+ child_env=dict(ENV,STRATA_API_KEY=api_key)
+ for name in list(child_env):
+  if name.startswith(('STRATA_GFX1100_','STRATA_Q4F','STRATA_Q4E','STRATA_ADAPT_OVERLAP','STRATA_PIN_BY_NEED')) or name in {'STRATA_FUSE_WAIT','STRATA_FUSE_HITS','STRATA_DF_PLE','STRATA_RDNA_PAIR','STRATA_VERIFY_DEVICE_PLAN','STRATA_PREFILL_TIMING','STRATA_KV_GROW_INIT','STRATA_EXP_MODE','STRATA_SPEC_COST'}:
+   child_env.pop(name,None)
+ child_env.update(profile_env)
+ child_env.pop('STRATA_LOCAL_IQ3_PREFILL_4096',None)
+ return child_env
+
 def serve(key,*options):
+ c=config(key,*options)
+ device=c.get('device') or {}
+ log('设备：'+str(device.get('name','未知'))+'；显存：'+str(device.get('gpu_mib','未知'))+' MiB；硬件诊断：'+str(device.get('reason','无探测结果')))
+ log('Profile: '+str(c['profile'] or 'generic')+' — '+str(c['profile_reason']))
  try:
   api_key=read_api_key()
  except ValueError as error:
   log(str(error))
   return 1
- c=config(key,*options)
  host=os.environ.get('STRATA_HOST','127.0.0.1')
  with socket.socket() as s:s.bind((host,18993))
  path=ROOT/'config.json';path.write_text(json.dumps(c,indent=2),encoding='utf8')
  log('正在加载 '+c['model_name']+'  监听 '+host+':18993')
- child_env=dict(ENV,STRATA_API_KEY=api_key)
- if 'STRATA_GFX1100_KV_FAST' in c['env']:
-  for name in list(child_env):
-   if name.startswith(('STRATA_GFX1100_','STRATA_Q4F','STRATA_Q4E','STRATA_ADAPT_OVERLAP','STRATA_PIN_BY_NEED')) or name in {'STRATA_FUSE_WAIT','STRATA_FUSE_HITS','STRATA_DF_PLE','STRATA_RDNA_PAIR','STRATA_VERIFY_DEVICE_PLAN','STRATA_PREFILL_TIMING','STRATA_KV_GROW_INIT','STRATA_EXP_MODE','STRATA_SPEC_COST'}:
-    child_env.pop(name,None)
-  child_env.update(c['env'])
+ child_env=engine_environment(api_key,c['env'])
  return subprocess.call([PY,'-B','-X','utf8','-u','-m','serve.server','--engine','strata','--config',path,'--host',host,'--port','18993','--offline','--parallel','1'],cwd=FRONT,env=child_env)
 if __name__=='__main__':
  if sys.argv[1]=='add':add(*sys.argv[2:])
  elif sys.argv[1]=='serve':sys.exit(serve(*sys.argv[2:]))
  elif sys.argv[1]=='inspect':log(inspect(*sys.argv[2:]))
+ elif sys.argv[1]=='profile':
+  ctx=int(sys.argv[3]) if len(sys.argv)>3 else 106496;spec=int(sys.argv[4]) if len(sys.argv)>4 else 4
+  c=config(sys.argv[2],ctx,spec);prefill=c['args'][c['args'].index('--prefill')+1]
+  log(json.dumps({'model':c['model_name'],'profile':c['profile'],'ctx':ctx,'spec':spec,'prefill':int(prefill),'reason':c['profile_reason'],'device':c['device'],'exe':c['exe']},ensure_ascii=False,indent=2))

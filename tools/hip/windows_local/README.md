@@ -11,12 +11,83 @@
 - `frontend`：服务端代码、GGUF 转换工具、分词器及 Qwen4 配套数据。
 - `gguf-py`、模型文件和相应模型目录；导入脚本按双分片 Qwen4-35B-A3B 模型设计。
 
-这些依赖不包含在本示例中。请按实际模型和引擎版本准备完整文件，并将模型放在部署根目录的 `models` 下。启动 CMD 保留了示例模型名称和上下文参数；按本地模型目录选择合适的启动项及参数。
+这些依赖不包含在本示例中。更新已有部署时，请一起复制 `core.py`、`model_profiles.py`、`hip_device.py`、`import_qwen4.py` 和管理器脚本。已有标准导入目录和早期 GSQ 目录均可直接使用，不必重新制作权重包。
+
+## 从原始 GGUF 导入
+
+1. 双击 `启动-模型管理器.cmd`，点「导入 GGUF」，依次选择主分片和配套第二分片。也可以选明确与该模型配套的 n-gram 表。
+2. 在下拉框中选中导入的目录，启动服务。管理器日志会显示设备、选中的配置及原因。旧的单模型启动脚本仍指向示例目录，改名后请用管理器。
+3. 在 `logs/worker.log` 核对运行时标记。GSQ 和 Swift 都有 `gfx1100 IQ auto 16-lane down`；GSQ 还有 `gfx1100 IQ fused gate-up`，Swift 预填充可见 `gfx1100 IQ prefill tile 5`。长上下文触发快速 KV 读取时可见 `gfx1100 fast KV streaming`。配置命中并不代表每个请求都调用了所有内核。
+
+在部署目录中也可以使用 PowerShell：
+
+```powershell
+# 常规分片名会自动寻找同名前缀的 00002；两个文件均改名时显式传入两条路径。
+.\导入-Qwen4-GGUF.cmd 'G:\Models\main.gguf' 'G:\Models\table.gguf' --check
+.\导入-Qwen4-GGUF.cmd 'G:\Models\main.gguf' 'G:\Models\table.gguf'
+# 将示例目录名换成导入完成时显示的名称。仅检查配置，不启动服务、不读取 API 密钥。
+.\runtime\python\python.exe -B -X utf8 .\core.py profile 'main-BF16'
+```
+
+默认保留指定的第二分片。`--original` 仍可用，但不再需要；不会因为机器上已安装 GSQ 就自动把 BF16 换成 Q8。要复现主 README 中两款 IQ3 的测试，请显式选择当时使用的配套 `Q8_0` 表。导入会另存主干、运行时权重包和 MTP 草稿，部分投影会做格式转换，不会重写原始 GGUF。结构检查不能证明两份权重相同，也不能代替核对分片来源。
+
+## 可选：核对 Qwen4 的 1207 草稿层
+
+通常直接使用 GGUF 内置的 MTP，**不必额外下载分片**。本机测试的 GSQ IQ3_XXS 和 Swift IQ3_S 的草稿运行包相同。按引擎的归一化约定换算后，7 个归一化张量和 2 个路由张量与官方 1207 完全一致。这个核对不适用于所有同名 GGUF，也不代表两种打包方法所得文件相同。
+
+如需独立复现对照，从 `Qwen/Qwen4-35B-A3B` 的 ModelScope 提交 `3f89f3c485f3e34ba0a0f85c82df437190f9ab3d` 准备 `model-00031-of-00033.safetensors` 至 `model-00033-of-00033.safetensors` 三个完整分片（合计约 9.08 GiB）。以下命令从源码仓库根目录运行，要求 NumPy 和匹配的 `gguf-py`：
+
+```powershell
+python tools/hip/windows_local/make_mtp_1207.py --source D:\Models\Qwen4-1207 --out D:\Tests\mtp-1207 --gguf-py D:\Strata\gguf-py
+python tools/hip/audit_mtp_runtime.py D:\Strata\models\GSQ\mtp-q4-from-gsq D:\Tests\mtp-1207
+```
+
+转换器校验三个分片的大小和 SHA-256，只输出到新目录，不改主模型和启动配置。只读取引擎所需的 MTP 张量（草稿层使用普通注意力，不读取 indexer）。对比工具可另加 `--left-vocab` 和 `--right-vocab` 指向实际使用的两份草稿词表。权重文件的哈希、张量布局、词表是否相同是三个不同的问题；文件名不能证明来源。
+
+做对照时，仅在独立测试配置中把 `--mtp` 指向新目录，保持 `--mtp-draft-vocab`、`--mtp-q4 proj`、主模型、思考强度及其他参数不变。直接由 BF16 打包会跳过 GGUF 的一次量化。本机三轮测试中，不同任务的生成速度有升有降，思考和答案与内置版的哈希也不同，不作为默认升级。
+
+## 配置如何选择
+
+适用于本分支的 Windows HIP 部署入口，不改变其他启动器或裸 `strata.exe` 的默认行为。只对 HIP 报告单张 RX 7900 XT、总显存 19000–21504 MiB 的环境应用这四套实测参数。启动器核对主干、注意力布局、40 层专家类型和偏移、PLE 与 MTP 索引，不按名称猜测。
+
+| 配置 ID | 匹配的专家布局示例 | PLE | 引擎 | 专家缓存请求值 |
+|---|---|---|---|---:|
+| `gsq` | GSQ IQ3_XXS | Q8_0 或 BF16 | `bin/strata.exe` | 10240 |
+| `swift` | Swift IQ3_S | Q8_0 或 BF16 | `bin/strata.exe` | 9213 |
+| `iq4` | UD-IQ4_XS | IQ4_NL | `bin/ud4/strata.exe` | 7000 |
+| `xl` | UD-Q4_K_XL | IQ4_NL | `bin/ud4/strata.exe` | 4800 |
+
+无法确认设备、结构不匹配或缺少 UD4 引擎时，使用通用引擎与 `auto` 缓存，不注入这些专属开关。缺失必要文件或通用引擎本身不支持的模型仍可能无法加载。缓存请求值不是实际驻留数；没有为其他 GPU 推算同样的性能。
+
+## 可选：加快 GSQ / Swift 的长文读取
+
+如果 `models` 下的文件夹名是 `GSQ` 或 `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0`，可直接双击 `启动-GSQ-256K-快速预填充.cmd` 或 `启动-Swift-256K-快速预填充.cmd`。这两个入口只监听 `127.0.0.1`，使用 256K、MTP 4 和 xhigh。一次只开一个服务。其他目录名请用下面的管理器方式。
+
+默认预填充上限仍为 2048。要试用 4096，请在含新版启动脚本的部署目录打开 PowerShell，运行以下命令，并在管理器中选 **128K 或 256K、MTP 4**。把 `GSQ` 换成实际模型目录名。`profile` 只检查配置，不启动服务；最后一行会打开管理器。
+
+```powershell
+$env:STRATA_LOCAL_IQ3_PREFILL_4096 = '1'
+.\runtime\python\python.exe -B -X utf8 .\core.py profile 'GSQ' 262144 4
+.\启动-模型管理器.cmd
+```
+
+只有上表的 `gsq` 和 `swift` 硬件及模型配置、`Q8_0` PLE、指定的上下文上限和 MTP 4 同时满足时才启用。实际分块由引擎按输入长度决定。短输入可能不受影响。该选项不改模型、思考预算或 KV 精度，使用独立的 `cache-pf4096` 和 `pins-pf4096`，原缓存和固定前缀不会带入。它可能增加内存压力，也可能改变生成结果。要恢复原设置，先退出管理器，在该窗口运行 `Remove-Item Env:STRATA_LOCAL_IQ3_PREFILL_4096 -ErrorAction SilentlyContinue` 后重开管理器。
+
+2026-12-15，Windows HIP、RX 7900 XT 20 GB、9800X3D、32 GB RAM。两组均为 262144 上限、内置 MTP 4、关闭后缀草稿、INT8 KV、xhigh、温度 0，无前缀命中。每组独立启动三轮，取算术平均。下表为当日长文对照，**不是输出生成速度**；128K 指实际输入，不是把启动上限改为 128K 的另一次测量。
+
+| 模型 | 实际输入 token | 预填充 tok/s：2048 → 4096 | 首 token 等待秒数：2048 → 4096 |
+|---|---:|---:|---:|
+| GSQ | 131072 | 3041.60 → 3763.39 | 43.18 → 34.91 |
+| Swift | 131072 | 2826.11 → 3623.40 | 46.47 → 36.26 |
+| GSQ | 259475 | 2784.13 → 3485.60 | 93.35 → 74.59 |
+| Swift | 259475 | 2582.63 → 3355.46 | 100.62 → 77.48 |
+
+长文 4096 组的 12 次请求均找回 3 个目标，但最终答案都与 2048 组有文字差异。另测 5216–5679 token 的带干扰资料的糖果、算术、程序推演和排班题，两个模型在两种上限下各答对 12/12，日志显示主段从 3 块变为 2 块。这组小样本不能证明长文推理或所有任务无损。
 
 ## 本地配置
 
-首次运行前，请在部署根目录自行创建 UTF-8 编码的 `api_key.txt`，写入一行本地 API 密钥。不要把密钥提交到源码仓库。`core.py` 会在未设置 `STRATA_HOST` 时仅监听 `127.0.0.1:18993`；如需局域网访问，应由用户自行评估并配置网络访问控制。
+首次启动服务前，请在部署根目录自行创建 UTF-8 编码的 `api_key.txt`，写入一行本地 API 密钥。不要把密钥提交到源码仓库。`core.py` 会在未设置 `STRATA_HOST` 时仅监听 `127.0.0.1:18993`；如需局域网访问，应由用户自行评估并配置网络访问控制。
 
-`导入-Qwen4-GGUF.cmd` 用于离线导入模型；启动脚本按各文件名对应的模型配置启动服务。运行时会在部署根目录创建或使用 `models`、`logs`、`state`、`cache`、`pins` 等目录。
+运行时会在部署根目录创建或使用 `models`、`logs`、`state`、`cache`、`pins` 等目录。
 
 请根据本机 GPU、驱动、模型和上下文需求自行安装/配置两种 Strata 引擎（标准 `strata.exe` 与 UD4 `strata.exe`）及 Python、HIP/ROCm 环境。此示例不携带运行环境、模型、鉴权文件或用户数据。
