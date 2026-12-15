@@ -2008,9 +2008,20 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 *wqn = need(v, "attn_q_norm.weight", err), *wkn = need(v, "attn_k_norm.weight", err),
                                 *wiqn = need(v, "indexer.q_norm.weight", err), *wikn = need(v, "indexer.k_norm.weight", err);
                 if (!wik || !wq || !wk || !wv || !wo || !wiq || !wqn || !wkn || !wiqn || !wikn) return false;
-                if (!native_of(wq, v.name("attn_q.weight"), err) || !native_of(wk, v.name("attn_k.weight"), err) ||
-                    !native_of(wv, v.name("attn_v.weight"), err) || !native_of(wo, v.name("attn_output.weight"), err))
+                // Some Qwen4 packs keep these K/V projection weights as BF16. Keep the original values.
+                const auto verify_kv_weight = [&](const WeightRef* w, const char* name) {
+                    if (w->data && w->kind == WeightKind::Bf16InF32 && !w->q8_scale &&
+                        w->ne0 == N && w->ne1 == NKV * HD) return true;
+                    return native_of(w, v.name(name), err);
+                };
+                if (!native_of(wq, v.name("attn_q.weight"), err) || !verify_kv_weight(wk, "attn_k.weight") ||
+                    !verify_kv_weight(wv, "attn_v.weight") || !native_of(wo, v.name("attn_output.weight"), err))
                     return false;
+                const auto mm_kv = [&](const WeightRef* w, float* out) {
+                    if (w->native_data) mm(w, out, (int) N, (int) (NKV * HD));
+                    else bf16_gemv_fp32_mmvf_multi(xm, N, (const uint16_t*) w->data, out, NKV * HD,
+                                                   N, NKV * HD, n, cs);
+                };
                 auto norm_rope_on = [&](float* data, const WeightRef* norm, int rows, int cols, const int32_t* pos,
                                         cudaStream_t sx) {
                     if (native_qsa_enabled()) native_qsa_rms_norm_weighted(data, (const float*) norm->data, data, cols, rows, EPS, sx);
@@ -2217,8 +2228,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (!sidem) idx_key(cs);
 #endif
                 stamp(l, 7, grp);
-                mm(wk, kcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
-                mm(wv, vcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
+                mm_kv(wk, kcur_ + tb * NKV * HD);
+                mm_kv(wv, vcur_ + tb * NKV * HD);
 #if __has_include("strata/core/geometry_selected.hpp")
                 if (q4nr) {
                     mm(wq, qfull_ + tb * NH * 2 * HD, (int) N, (int) (NH * 2 * HD));

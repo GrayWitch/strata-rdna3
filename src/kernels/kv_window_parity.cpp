@@ -17,6 +17,8 @@
 #include "strata/kernels/kv_stream.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
+#include "strata/core/geometry.hpp"
+#include "strata/core/layout.hpp"
 
 #include <cuda_runtime.h>
 
@@ -140,7 +142,7 @@ void fail(const char* fmt_name, const char* what, long long a = 0, long long b =
 
 bool run(int fmt, bool graphs) {
     const char* name = fmt == k::kKvHybrid ? "k8v4" : fmt == k::kKvQ4 ? "q4_0" : "int8";
-    k::QsaShapes s = k::qsa_real_shapes();
+    k::QsaShapes s = strata::core::qsa_shapes(strata::core::kCompiledGeometry);
     const int64_t N = 40000, n_blocks = (N + 3) / 4;
     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
     const int64_t n_slots = kMaxWin * (cap / 4 + 2) + 700;   // holds one window's selections; far fewer than n_blocks

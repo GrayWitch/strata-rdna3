@@ -2,10 +2,12 @@
 #include "strata/kernels/kv_stream.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
+#include "strata/kernels/gfx_arch.hpp"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 
@@ -21,6 +23,35 @@ void check(const char* what) {
 }
 
 constexpr int RT = 1024;   // the resolve block
+
+bool gfx1100_kv_fast_enabled(const QsaShapes& s, int fmt, const KvStreamMap& m) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    static const bool enabled = [] { const char* v = std::getenv("STRATA_GFX1100_KV_FAST"); return v && v[0] == '1'; }();
+    if (!enabled || KV_Q8_GROUP != 64 || fmt != kKvInt8 || s.page_size != 4 || s.n_head_kv != 2 || s.head_dim != 256 ||
+        m.n_slots < RT || m.n_slots > 0x7fffffffLL) return false;
+    static thread_local int cached_dev = -1;
+    static thread_local bool is_gfx1100 = false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    if (dev != cached_dev) {
+        cudaDeviceProp p;
+        const bool ok = dev >= 0 && dev < 64 && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
+        if (!ok) (void) cudaGetLastError();
+        is_gfx1100 = ok && gfx_arch_is(p.gcnArchName, "gfx1100");
+        cached_dev = dev;
+    }
+    return is_gfx1100;
+#else
+    (void) s; (void) fmt; (void) m;
+    return false;
+#endif
+}
+
+void report_gfx1100_kv_fast() {
+    static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+    if (!reported.test_and_set(std::memory_order_relaxed))
+        std::fprintf(stderr, "gfx1100 fast KV streaming\n");
+}
 
 // The per-block byte runs of the (up to four) pool arrays: block b of array i is bytes [b * len, (b + 1) * len).
 struct Runs {
@@ -86,6 +117,7 @@ __device__ int block_scan(int v, int* warp_sums, int& total) {
     return excl;
 }
 
+template<bool Fast>
 __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_t* __restrict__ ids,
                                                      const int32_t* __restrict__ steps, int n_q, int cap, int page_size) {
     __shared__ int s_nmiss, s_lookups, s_cut;
@@ -99,8 +131,8 @@ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_
         const int width = steps[q * kStepCount + kStepWidth];
         const int32_t* qi = ids + (long long) q * cap;
         for (int i = threadIdx.x; i < width; i += RT) {
-            const int b = qi[i] / page_size;
-            if (i > 0 && qi[i - 1] / page_size == b) continue;   // ids are ascending: one lookup per block
+            const int b = Fast ? qi[i] / 4 : qi[i] / page_size;
+            if (i > 0 && (Fast ? qi[i - 1] / 4 : qi[i - 1] / page_size) == b) continue;   // ids are ascending: one lookup per block
             ++lookups;
             const int sl = m.page_table[b];
             if (sl >= 0) {
@@ -117,8 +149,10 @@ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_
     //    a referenced one loses its bit as the hand passes it and is taken on the next pass.
     const int need = s_nmiss, n = (int) m.n_slots;
     int hand = m.ctl[1], got = 0;
+    const bool fast_mod = Fast && n >= RT && hand >= 0 && hand < n;
     for (int scanned = 0; got < need && scanned < 3 * n; scanned += RT) {
-        const int j = (int) (((long long) hand + threadIdx.x) % n);
+        const long long j64 = (long long) hand + threadIdx.x;
+        const int j = (int) (fast_mod ? (j64 >= n ? j64 - n : j64) : j64 % n);
         const bool mine = m.slot_stamp[j] == epoch;
         const bool cand = !mine && (m.slot_block[j] < 0 || m.slot_ref[j] == 0);
         int total = 0;
@@ -136,7 +170,8 @@ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_
             m.slot_ref[j] = 0;
         }
         got += total < want ? total : want;
-        hand = (int) (((long long) hand + cut) % n);
+        const long long hand_next = (long long) hand + cut;
+        hand = (int) (fast_mod ? (hand_next >= n ? hand_next - n : hand_next) : hand_next % n);
         __syncthreads();
     }
     // 3. re-point the table; the copy kernel fills the slots
@@ -165,10 +200,30 @@ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_
 }
 
 // One block per missed block (grid-stride): copy its runs from the host copy into its slot, 16 B per thread.
+template<bool Fast>
 __global__ void copy_kernel(KvStreamMap m, Runs r) {
     const int need = m.ctl[2];
     for (int k = blockIdx.x; k < need; k += gridDim.x) {
         const long long b = m.miss_block[k], sl = m.miss_slot[k];
+        if constexpr (Fast) {
+            // int8, page_size=4, n_head_kv=2, head_dim=256: K/V are 2048 bytes;
+            // each scale run is 64 bytes when KV_Q8_GROUP is 64.
+            const uint4* sk = reinterpret_cast<const uint4*>(r.src[0] + b * 2048);
+            const uint4* sv = reinterpret_cast<const uint4*>(r.src[1] + b * 2048);
+            const uint4* sks = reinterpret_cast<const uint4*>(r.src[2] + b * 64);
+            const uint4* svs = reinterpret_cast<const uint4*>(r.src[3] + b * 64);
+            uint4* dk = reinterpret_cast<uint4*>(r.dst[0] + sl * 2048);
+            uint4* dv = reinterpret_cast<uint4*>(r.dst[1] + sl * 2048);
+            uint4* dks = reinterpret_cast<uint4*>(r.dst[2] + sl * 64);
+            uint4* dvs = reinterpret_cast<uint4*>(r.dst[3] + sl * 64);
+            const int i = threadIdx.x;
+            const uint4 vk = sk[i], vv = sv[i];
+            uint4 vks{}, vvs{};
+            if (i < 4) { vks = sks[i]; vvs = svs[i]; }
+            dk[i] = vk; dv[i] = vv;
+            if (i < 4) { dks[i] = vks; dvs[i] = vvs; }
+            continue;
+        }
         for (int a = 0; a < r.n; ++a) {
             const uint4* src = reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]);
             uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
@@ -227,9 +282,16 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
                              "slot twice\n", (long long) m.n_slots, RT);
         std::exit(1);
     }
-    resolve_kernel<<<1, RT, 0, (cudaStream_t) stream>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
+    const bool fast = gfx1100_kv_fast_enabled(s, fmt, m);
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    if (fast) report_gfx1100_kv_fast();
+#endif
+    if (fast) resolve_kernel<true><<<1, RT, 0, (cudaStream_t) stream>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
+    else resolve_kernel<false><<<1, RT, 0, (cudaStream_t) stream>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
     check("resolve");
-    copy_kernel<<<96, 128, 0, (cudaStream_t) stream>>>(m, runs_of(slots, host, fmt, s));
+    const Runs r = runs_of(slots, host, fmt, s);
+    if (fast) copy_kernel<true><<<96, 128, 0, (cudaStream_t) stream>>>(m, r);
+    else copy_kernel<false><<<96, 128, 0, (cudaStream_t) stream>>>(m, r);
     check("copy");
 }
 

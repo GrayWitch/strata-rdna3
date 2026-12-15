@@ -23,6 +23,7 @@
 #include <hip/hip_bfloat16.h>
 
 #include <cstdlib>
+#include <cstdio>
 #include "strata/kernels/gfx_arch.hpp"
 
 #include <atomic>
@@ -42,18 +43,34 @@ using v8fp32 = float __attribute__((ext_vector_type(8)));
 // below (gfx1100 / 1101 / 1102 / 1103 / 1150 / 1151): a gfx11 part outside the list (gfx1152) has no device code
 // here, so it takes the hipBLASLt / hipBLAS paths instead of running a kernel that is not there.  Cached per device
 // (hipGetDeviceProperties is not cheap, and a mixed-GPU box has more than one answer).
-static bool strata_wmma_gfx11_device() {
-    static std::atomic<int> cache[64];   // 0 unknown, 1 yes, 2 no
+static unsigned strata_wmma_device_caps() {
+    static std::atomic<unsigned char> cache[64];   // 0 unknown, bit 0 gfx11 WMMA, bit 1 exact gfx1100, bit 2 cached negative
     int dev = 0;
-    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return false;
-    int c = cache[dev].load(std::memory_order_acquire);
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return 0;
+    unsigned char c = cache[dev].load(std::memory_order_acquire);
     if (c == 0) {
         hipDeviceProp_t prop{};
-        const bool ok = hipGetDeviceProperties(&prop, dev) == hipSuccess && strata::kernels::gfx_arch_is_gfx11_wmma(prop.gcnArchName);
-        c = ok ? 1 : 2;
+        c = 4;
+        if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
+            if (strata::kernels::gfx_arch_is_gfx11_wmma(prop.gcnArchName)) c = 1;
+            if (strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1100")) c |= 2;
+        }
         cache[dev].store(c, std::memory_order_release);
     }
-    return c == 1;
+    return c & 3;
+}
+
+static bool strata_wmma_gfx11_device() {
+    return (strata_wmma_device_caps() & 1) != 0;
+}
+
+static int strata_gfx1100_pf_tile_mode() {
+    static const int mode = [] {
+        const char* v = std::getenv("STRATA_GFX1100_PF_TILE");
+        if (v == nullptr || v[0] < '1' || v[0] > '5' || v[1] != '\0') return 0;
+        return v[0] - '0';
+    }();
+    return mode;
 }
 
 // The same answer for host code that decides whether to pad an activation's row stride (prefill.cpp, STRATA_PF_PAD).
@@ -262,6 +279,73 @@ __global__ void gemm_wmma_64x64_4w(
     store_acc(c_acc1, n_tile + 16);
     store_acc(c_acc2, n_tile + 32);
     store_acc(c_acc3, n_tile + 48);
+}
+
+// Direct-global wave32 tiles for the gfx1100 expert prefill shapes.  Each wave computes two 16-row
+// WMMA tiles and one or two 16-column tiles.  The weight fragment is shared across the two M tiles;
+// mode 4 also reuses each activation fragment across two N tiles.  Every output still executes the
+// exact WmmaTraits FP16 operation sequence in ascending 16-element K tiles.
+template <int K, int NTILES>
+__global__ void __launch_bounds__(32) gemm_wmma_32xN_1w(const _Float16* __restrict__ X,
+                                                       const _Float16* __restrict__ W,
+                                                       float* __restrict__ Y, int M, int N, int ldy) {
+    using vec_t = typename WmmaTraits<_Float16>::vec_t;
+    const int lane = threadIdx.x;
+    const int lane_lo = lane & 15;
+    const int lane_hi = lane >> 4;
+    const int m0 = blockIdx.y * 32;
+    const int n0 = blockIdx.x * (NTILES * 16);
+    if (m0 >= M || n0 >= N) return;
+
+    v8fp32 acc[2][NTILES];
+#pragma unroll
+    for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+        for (int ni = 0; ni < NTILES; ++ni) acc[mi][ni] = v8fp32{0, 0, 0, 0, 0, 0, 0, 0};
+
+#pragma unroll 4
+    for (int k_tile = 0; k_tile < K; k_tile += 16) {
+        vec_t a_frag[2], b_frag[NTILES];
+#pragma unroll
+        for (int mi = 0; mi < 2; ++mi) {
+            const int m_row = m0 + mi * 16 + lane_lo;
+            if (m_row < M) {
+                __builtin_memcpy(&a_frag[mi], X + (int64_t)m_row * K + k_tile, sizeof(vec_t));
+            } else {
+#pragma unroll
+                for (int i = 0; i < 16; ++i) a_frag[mi][i] = 0;
+            }
+        }
+#pragma unroll
+        for (int ni = 0; ni < NTILES; ++ni) {
+            const int n_row = n0 + ni * 16 + lane_lo;
+            if (n_row < N) {
+                __builtin_memcpy(&b_frag[ni], W + (int64_t)n_row * K + k_tile, sizeof(vec_t));
+            } else {
+#pragma unroll
+                for (int i = 0; i < 16; ++i) b_frag[ni][i] = 0;
+            }
+        }
+#pragma unroll
+        for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+            for (int ni = 0; ni < NTILES; ++ni)
+                acc[mi][ni] = WmmaTraits<_Float16>::mma(a_frag[mi], b_frag[ni], acc[mi][ni]);
+    }
+
+#pragma unroll
+    for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+        for (int ni = 0; ni < NTILES; ++ni) {
+            const int out_n = n0 + ni * 16 + lane_lo;
+            if (out_n < N) {
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    const int out_m = m0 + mi * 16 + 2 * i + lane_hi;
+                    if (out_m < M) Y[(int64_t)out_m * ldy + out_n] = acc[mi][ni][i];
+                }
+            }
+        }
 }
 
 template <typename ElemT>
@@ -688,10 +772,69 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
     if (ldy <= 0) ldy = N;
     if (ldx < K || ldw < K || ldx % 8 != 0 || ldw % 8 != 0 || ldx > (1LL << 30) || ldw > (1LL << 30)) return false;
     if (ldy < N || T > (1LL << 30) || N > (1LL << 30) || K > (1LL << 30)) return false;
-    if (!strata_wmma_gfx11_device()) return false;
+    const unsigned device_caps = strata_wmma_device_caps();
+    if ((device_caps & 1) == 0) return false;
     hipStream_t s = static_cast<hipStream_t>(stream);
     const int acc = beta == 1.0f ? 1 : 0;
     const int64_t mt = (T + pfg::BM - 1) / pfg::BM;
+
+    // Opt-in gfx1100 expert-prefill tile candidates.  Keep the scope deliberately narrow:
+    // exact contiguous strides/alignment, beta=0, and the two measured expert projection shapes.
+    // Any non-match or failed candidate launch continues through the unchanged PF_GEMM kernel path.
+    const bool tile_shape = (N == 1024 && K == 2048) || (N == 2048 && K == 512);
+    const bool tile_layout = ldx == K && ldw == K && ldy == N &&
+                             (((uintptr_t) X | (uintptr_t) W | (uintptr_t) Y) & 15u) == 0;
+    const int tile_mode = strata_gfx1100_pf_tile_mode();
+    if ((device_caps & 2) && tile_mode != 0 && T <= 384 && beta == 0.0f && tile_shape && tile_layout) {
+        int selected_tile_mode = tile_mode;
+        if (tile_mode == 5) {
+            // Adaptive thresholds from tile-256k-20261215/tiles.csv (three rounds):
+            // GU uses mode 3 through T=128, then mode 4 through T=320; down uses
+            // mode 4 through T=160. In the samples, GU mode 3 rose to ~45-75 us
+            // at T=256-320, versus ~34-51 us for mode 4. Keep other eligible sizes
+            // on the original PF_GEMM path.
+            if (N == 1024 && T <= 128) selected_tile_mode = 3;
+            else if (N == 1024 && T <= 320) selected_tile_mode = 4;
+            else if (N == 2048 && T <= 160) selected_tile_mode = 4;
+            else selected_tile_mode = 0;
+        }
+        bool launched = false;
+        if (selected_tile_mode == 1) {
+            const dim3 grid((uint32_t)((N + 15) / 16), (uint32_t)((T + 15) / 16), 1);
+            gemm_wmma_16x16_1w<_Float16><<<grid, 32, 0, s>>>(X, W, Y, T, N, K, ldy, beta);
+        } else if (selected_tile_mode == 2) {
+            const dim3 grid((uint32_t)((N + 63) / 64), (uint32_t)((T + 63) / 64), 1);
+            gemm_wmma_64x64_4w<_Float16><<<grid, 128, 0, s>>>(X, W, Y, T, N, K, ldy, beta);
+        } else if (selected_tile_mode == 3) {
+            if (K == 2048) {
+                const dim3 grid((uint32_t)((N + 15) / 16), (uint32_t)((T + 31) / 32), 1);
+                gemm_wmma_32xN_1w<2048, 1><<<grid, 32, 0, s>>>(
+                    (const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) ldy);
+            } else {
+                const dim3 grid((uint32_t)((N + 15) / 16), (uint32_t)((T + 31) / 32), 1);
+                gemm_wmma_32xN_1w<512, 1><<<grid, 32, 0, s>>>(
+                    (const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) ldy);
+            }
+        } else if (selected_tile_mode == 4) {   // mode 4: 32x32 wave32 tile, two M and two N accumulators
+            if (K == 2048) {
+                const dim3 grid((uint32_t)((N + 31) / 32), (uint32_t)((T + 31) / 32), 1);
+                gemm_wmma_32xN_1w<2048, 2><<<grid, 32, 0, s>>>(
+                    (const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) ldy);
+            } else {
+                const dim3 grid((uint32_t)((N + 31) / 32), (uint32_t)((T + 31) / 32), 1);
+                gemm_wmma_32xN_1w<512, 2><<<grid, 32, 0, s>>>(
+                    (const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) ldy);
+            }
+        }
+        launched = selected_tile_mode != 0 && hipGetLastError() == hipSuccess;
+        if (launched) {
+            static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+            if (!reported.test_and_set(std::memory_order_relaxed))
+                std::fprintf(stderr, "gfx1100 IQ prefill tile %d\n", tile_mode);
+            return true;
+        }
+    }
+
     // STRATA_PF_BK64=0: the BK 32 kernel for the wide shapes too (the A/B; the same bits)
     static const bool bk64 = [] { const char* v = std::getenv("STRATA_PF_BK64"); return !v || v[0] != '0'; }();
     if (N >= 1024 && bk64 && K % 64 == 0) {

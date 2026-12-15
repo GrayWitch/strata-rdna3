@@ -3574,6 +3574,13 @@ bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, 
     return true;
 }
 
+bool qsa_kv_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* Xh, const uint16_t* Xb, const uint16_t* Xb_lo,
+                 float* Y, int64_t T, const std::string& name, std::string& err) {
+    if (!w->native_data && w->kind == core::WeightKind::Bf16InF32)
+        return bf16_proj(gm, w, Xb, Y, T, name, err, 0, Xb_lo);
+    return native_proj(gm, w, Xh, Y, T, name, err);
+}
+
 #if STRATA_PF_POOL
 // [claude] q4pf4-20261207: the skinny BF16 projections (GDN alpha + beta in one launch, the shared expert's scalar gate) on
 // strata_pf_skinny_bf16 instead of hipBLASLt's split-K solution (0.65-0.70 ms a call at 8K rows: ~5% of a prompt).
@@ -5347,8 +5354,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     const bool own_l = owns_qsa(ss, qsa_index);
                     Impl& pm = *dp_peer_->impl_;
                     const size_t thp = tp_half_rows((size_t) pm.T), thm = tp_half_rows((size_t) m.T);
-                    if (!native_proj(m.gemm, wk, mixedh_o, m.Kc + o0 * 512, To, v.name("attn_k.weight"), err)) return false;
-                    if (!native_proj(m.gemm, wv, mixedh_o, m.Vc + o0 * 512, To, v.name("attn_v.weight"), err)) return false;
+                    if (!qsa_kv_proj(m.gemm, wk, mixedh_o, mixedbf_o, mixedbflo_o, m.Kc + o0 * 512, To, v.name("attn_k.weight"), err)) return false;
+                    if (!qsa_kv_proj(m.gemm, wv, mixedh_o, mixedbf_o, mixedbflo_o, m.Vc + o0 * 512, To, v.name("attn_v.weight"), err)) return false;
                     pt.mark(kPfQsaIdxProj, cs);
                     if (!bf16_proj(m.gemm, wik, mixedbf_o, m.idx_raw + o0 * 128, To, v.name("indexer.k_proj.weight"), err, 0, mixedbflo_o)) return false;
                     pt.mark(kPfQsaNorm, cs);
@@ -5546,8 +5553,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     ++qsa_index;
                     if (!kv_prefetch_after(l + 1, qsa_index)) return false;
                     } else {   // [claude] (TP prefill: the one-card read below)
-                    if (!native_proj(m.gemm, wk, m.mixed_h, m.Kc, T, v.name("attn_k.weight"), err)) return false;
-                    if (!native_proj(m.gemm, wv, m.mixed_h, m.Vc, T, v.name("attn_v.weight"), err)) return false;
+                    if (!qsa_kv_proj(m.gemm, wk, m.mixed_h, m.mixed_bf, m.mixed_bf_lo, m.Kc, T, v.name("attn_k.weight"), err)) return false;
+                    if (!qsa_kv_proj(m.gemm, wv, m.mixed_h, m.mixed_bf, m.mixed_bf_lo, m.Vc, T, v.name("attn_v.weight"), err)) return false;
                     pt.mark(kPfQsaQ, cs);
                     if (!native_proj(m.gemm, wq, m.mixed_h, m.Qf, T, v.name("attn_q.weight"), err)) return false;
                     pt.mark(kPfQsaIdxProj, cs);

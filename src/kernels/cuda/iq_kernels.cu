@@ -23,6 +23,7 @@
 #include "tq_lut_i8.cuh"       // int8 copy of the trellis codebook (one global scale) for the dp4a dot
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -769,11 +770,12 @@ template<> struct Fmt<146> { static constexpr int qk = 128, ipb = 8, step = 4;
 #else
 #define STRATA_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(6) X(2) X(3) X(8) X(40) X(144) X(145)
 #endif
+// Q4_K down is used with IQ4_XS gate/up in Qwen4-35B-A3B UD-IQ4_XS.
 // Q5_K / Q6_K downs: Qwen3.6-35B-A3B (FF 512, whole 256-blocks per row); Flash-Next's FF 640 never selects them
 #ifdef STRATA_Q6K_EXPERTS
-#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(14) X(40) X(144) X(146)
+#define STRATA_D_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(12) X(13) X(14) X(40) X(144) X(146)
 #else
-#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(40) X(144) X(146)
+#define STRATA_D_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(12) X(13) X(40) X(144) X(146)
 #endif
 #define STRATA_MMVQ_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(7) X(6) X(2) X(3) X(8) X(40) X(144) X(145) X(146)
 template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 2, step = 4;     // NVFP4: 2 calls of 32 values
@@ -2331,6 +2333,73 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
 #pragma unroll
                 for (int c = 0; c < GRP_NC; ++c)
                     if (c < n && lane == c) out[(size_t) ent_dst[e + c] * L.n_embd + r] = s[c] * sd;
+            }
+        }
+    }
+}
+
+// IQ3_S down at n_ff=512 has exactly 16 dot calls per row. Two independent rows fit in
+// each 32-lane wave. This keeps row_dot_multi's lane-strided calls and accumulation order,
+// then performs the low-half portion of warp_sum (the omitted xor-16 partner is +0).
+template<int TD, int NC>
+__device__ __forceinline__ void iq3s_down16_row(const uint8_t* wr, const block_q8_1* hq, int e, int lane,
+                                               float (&s)[NC]) {
+    static_assert(TD == 16 || TD == 17 || TD == 18 || TD == 21 || TD == 22,
+                  "16-lane down supports only the GSQ IQ formats");
+    using F = Fmt<TD>;
+    using S = Split<TD>;
+    static_assert(F::qk == 256 && F::ipb == 8, "16-lane down requires 256-value, 8-call blocks");
+#pragma unroll
+    for (int c = 0; c < NC; ++c) s[c] = 0.0f;
+#pragma unroll
+    for (int k = lane; k < 16; k += 16) {
+        const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
+        const typename S::W w = S::template load<false>(wr, kbx, iqs);
+#pragma unroll
+        for (int c = 0; c < NC; ++c) s[c] += S::apply(w, hq + (size_t) (e + c) * 16 + kbx * 8, iqs);
+    }
+#pragma unroll
+    for (int c = 0; c < NC; ++c) {
+        s[c] += 0.0f;   // preserve the baseline xor-16 addition against its all-zero upper half, including signed zero
+#pragma unroll
+        for (int o = 8; o > 0; o >>= 1) s[c] += __shfl_xor_sync(0xffffffffu, s[c], o);
+    }
+}
+
+template<int TD>
+__global__ void __launch_bounds__(256) native_down_iq3s_16lane_kernel(
+        const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+        const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_dst,
+        const block_q8_1* __restrict__ hq, NativeExpertLayout L, float* __restrict__ out) {
+    static_assert(TD == 16 || TD == 17 || TD == 18 || TD == 21 || TD == 22,
+                  "16-lane down supports only the GSQ IQ formats");
+    static_assert(Fmt<TD>::qk == 256 && Fmt<TD>::ipb == 8,
+                  "16-lane down requires 256-value, 8-call blocks");
+    const int ng = *n_groups;
+    if (blockIdx.y >= ng) return;
+    const int row = blockIdx.x * 16 + (threadIdx.x >> 4);
+    const int lane = threadIdx.x & 15;
+    if (row >= L.n_embd) return;
+    for (int g = blockIdx.y; g < ng; g += gridDim.y) {
+        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* wr = blob + L.down_off + (size_t) row * L.d_row;
+        const int e0 = grp_start[g], e1 = grp_start[g + 1];
+        for (int e = e0; e < e1; e += GRP_NC) {
+            const int n = min(GRP_NC, e1 - e);
+            if (n == 1) {
+                float s[1]; iq3s_down16_row<TD, 1>(wr, hq, e, lane, s);
+                if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + row] = s[0];
+            } else if (n == 2) {
+                float s[2]; iq3s_down16_row<TD, 2>(wr, hq, e, lane, s);
+                if (lane < 2) out[(size_t) ent_dst[e + lane] * L.n_embd + row] = s[lane];
+            } else if (n == 3) {
+                float s[3]; iq3s_down16_row<TD, 3>(wr, hq, e, lane, s);
+#pragma unroll
+                for (int c = 0; c < 3; ++c) if (lane == c) out[(size_t) ent_dst[e + c] * L.n_embd + row] = s[c];
+            } else {
+                float s[4]; iq3s_down16_row<TD, 4>(wr, hq, e, lane, s);
+#pragma unroll
+                for (int c = 0; c < 4; ++c) if (lane == c) out[(size_t) ent_dst[e + c] * L.n_embd + row] = s[c];
             }
         }
     }
@@ -5856,6 +5925,138 @@ int exp_mode() {
 }
 #endif
 int g_exp_phase = 0;   // the bench: 0 all, 1 gate/up + swiglu + quantize only, 2 down only
+
+#if STRATA_EXP_LAYOUTS && __has_include("strata/core/geometry_selected.hpp")
+// gfx1100-only opt-in for UD-IQ4_XS. Bench modes 95-97 select the three candidates directly.
+int gfx1100_ud4_mode() {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    const int bench = g_exp_mode >= 95 && g_exp_mode <= 97 ? g_exp_mode - 94 : 0;
+    static const int requested = [] {
+        const char* v = std::getenv("STRATA_GFX1100_UD4");
+        return v && v[0] >= '1' && v[0] <= '3' && v[1] == '\0' ? v[0] - '0' : 0;
+    }();
+    const int mode = bench ? bench : (g_exp_mode == -1 ? requested : 0);
+    if (mode < 1 || mode > 3) return 0;
+    static thread_local int cached_dev = -1;
+    static thread_local bool is_gfx1100 = false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return 0; }
+    if (dev != cached_dev) {
+        cudaDeviceProp p;
+        const bool ok = dev >= 0 && dev < 64 && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
+        if (!ok) (void) cudaGetLastError();
+        is_gfx1100 = ok && strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1100");
+        cached_dev = dev;
+    }
+    return is_gfx1100 ? mode : 0;
+#else
+    return 0;
+#endif
+}
+#endif
+
+#if STRATA_EXP_LAYOUTS
+// Mode 92 is an isolated benchmark override for the gfx1100 IQ down16 implementation.
+bool gfx1100_iq_auto_down16_selected(int down_type, int em0) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    const bool forced = g_exp_mode == 92 || g_exp_mode == 93;
+    static const bool enabled = [] { const char* v = std::getenv("STRATA_GFX1100_IQ_AUTO"); return v && v[0] == '1'; }();
+    if ((!forced && (g_exp_mode != -1 || !enabled)) || em0 != 0) return false;
+    if (down_type != 16 && down_type != 17 && down_type != 18 && down_type != 21 && down_type != 22) return false;
+    static thread_local int cached_dev = -1;
+    static thread_local bool is_gfx1100 = false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    if (dev != cached_dev) {
+        cudaDeviceProp p;
+        const bool ok = dev >= 0 && dev < 64 && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
+        if (!ok) (void) cudaGetLastError();
+        is_gfx1100 = ok && strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1100");
+        cached_dev = dev;
+    }
+    if (!is_gfx1100) return false;
+    static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+    if (!reported.test_and_set(std::memory_order_relaxed))
+        std::fprintf(stderr, "gfx1100 IQ auto 16-lane down\n");
+    return true;
+#else
+    (void) down_type; (void) em0;
+    return false;
+#endif
+}
+
+// q4_lite's IQ3_S down has 16 dot calls per row (512 / 256 * 8). Mode 90 is reserved for
+// native_expert_bench; production uses this path only when the gfx1100 baseline layout is active
+// and STRATA_GFX1100_IQ3_DOWN16=1.
+bool gfx1100_iq3_down16_selected() {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    const bool forced = g_exp_mode == 90 || g_exp_mode == 91;
+    static const bool enabled = [] { const char* v = std::getenv("STRATA_GFX1100_IQ3_DOWN16"); return v && v[0] == '1'; }();
+    if (!forced && (g_exp_mode != -1 || !enabled || exp_mode() != 0)) return false;
+    static thread_local int cached_dev = -1;
+    static thread_local bool is_gfx1100 = false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    if (dev != cached_dev) {
+        cudaDeviceProp p;
+        const bool ok = dev >= 0 && dev < 64 && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
+        if (!ok) (void) cudaGetLastError();
+        is_gfx1100 = ok && strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1100");
+        cached_dev = dev;
+    }
+    if (!is_gfx1100) return false;
+    static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+    if (!reported.test_and_set(std::memory_order_relaxed)) {
+        std::fprintf(stderr, "native expert: selected gfx1100 IQ3_S 16-lane down%s\n",
+                     forced ? (g_exp_mode == 91 ? " (bench mode 91)" : " (bench mode 90)") : "");
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+// The opt-in GSQ extension covers the remaining native-pack gu/down pairs. Mode 91 is
+// the native_expert_bench override; production needs both flags and the gfx1100 baseline.
+bool gfx1100_gsq_down16_selected(int gu_type, int down_type, int em0) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    const bool forced = g_exp_mode == 91;
+    static const bool gsq_enabled = [] {
+        const char* gsq = std::getenv("STRATA_GFX1100_GSQ_DOWN16");
+        const char* iq3 = std::getenv("STRATA_GFX1100_IQ3_DOWN16");
+        return gsq && gsq[0] == '1' && iq3 && iq3[0] == '1';
+    }();
+    if (!forced && (g_exp_mode != -1 || !gsq_enabled || exp_mode() != 0 || em0 != 0)) return false;
+    const bool native_pair =
+        (gu_type == 16 && (down_type == 21 || down_type == 17)) ||
+        (gu_type == 17 && (down_type == 18 || down_type == 21 || down_type == 22)) ||
+        (gu_type == 22 && (down_type == 18 || down_type == 21 || down_type == 22)) ||
+        (gu_type == 18 && down_type == 18) || (gu_type == 21 && down_type == 22) ||
+        (gu_type == 29 && down_type == 16);
+    if (!native_pair) return false;
+    static thread_local int cached_dev = -1;
+    static thread_local bool is_gfx1100 = false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    if (dev != cached_dev) {
+        cudaDeviceProp p;
+        const bool ok = dev >= 0 && dev < 64 && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
+        if (!ok) (void) cudaGetLastError();
+        is_gfx1100 = ok && strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1100");
+        cached_dev = dev;
+    }
+    if (!is_gfx1100) return false;
+    static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+    if (!reported.test_and_set(std::memory_order_relaxed)) {
+        std::fprintf(stderr, "native expert: selected gfx1100 GSQ mixed 16-lane down\n");
+    }
+    return true;
+#else
+    (void) gu_type; (void) down_type; (void) em0;
+    return false;
+#endif
+}
+#endif
 #if STRATA_EXP_LAYOUTS && !defined(__HIPCC__)
 // The down projection's mode on Turing's default: mode 4 is slower than the CUDA layout once groups have 3+ entries
 // (12 x 3: 36.5 -> 40.8 us, 16 x 4: 56.9 -> 68.9) - windows of 4+ tokens (cap_groups > 30) keep mode 0 there.
@@ -5998,19 +6199,94 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                          gu_qk(L.gu_type) != 128 && L.gu_type != 12 && L.gu_type != 13) ? 16 : GU_ROWS;   // qk 128 (APR trellis): no sub-16 rows, see launch_gu
     const dim3 ggu((unsigned) ((2 * L.n_ff + gu_rows - 1) / gu_rows), (unsigned) gy);
 #if STRATA_EXP_LAYOUTS
+    const bool iq_auto_bench = (g_exp_mode == 92 || g_exp_mode == 93) && L.n_embd == 2048 && L.n_ff == 512 &&
+        L.had_block == 0 && L.tail_off == 0 &&
+        (L.d_type == 16 || L.d_type == 17 || L.d_type == 18 || L.d_type == 21 || L.d_type == 22);
 #if defined(STRATA_HIP_GFX906)
-    const int em0 = exp_mode();
+    const int em0 = (g_exp_mode == 90 || g_exp_mode == 91 || iq_auto_bench) ? 0 : exp_mode();
 #else
     // CUDA: the AMD layouts launch a block row per possible group, so a call that strides (a verify window's PCIe
     // call, grid_groups 1..cap) keeps the CUDA layout: V100, 0 groups 11.3 vs 6.5 us, 1 group of 2 29.6 vs 21.3
-    const int em0 = (grid_groups > 0 && grid_groups < cap_groups) ? 0 : exp_mode();
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    const bool ud4_bench = g_exp_mode >= 95 && g_exp_mode <= 97 && L.gu_type == 23 && L.d_type == 12;
+#else
+    const bool ud4_bench = false;
+#endif
+    const int em0 = (g_exp_mode == 90 || g_exp_mode == 91 || iq_auto_bench || ud4_bench ||
+                     (grid_groups > 0 && grid_groups < cap_groups)) ? 0 : exp_mode();
 #endif
 #endif
 #if STRATA_EXP_LAYOUTS
+    // gfx1100 UD4 modes 95-97: strict IQ4_XS/Q4_K pair and complete, non-strided grouped window only.
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && __has_include("strata/core/geometry_selected.hpp")
+    const int ud4_mode = (L.gu_type == 23 && L.d_type == 12) ? gfx1100_ud4_mode() : 0;
+    if (ud4_mode && L.n_embd == 2048 && L.n_ff == 512 &&
+        L.had_block == 0 && L.tail_off == 0 && !v1 && gy == cap_groups && em0 == 0 && cap_groups <= 64) {
+        const long long nh_ud4 = (long long) cap_entries * L.n_ff;
+        if (ud4_mode == 1 && g_exp_phase == 0 && q4f_launch<23, 12>(L, cap_groups, s, grp_ptr, grp_start,
+                n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, 384)) {
+            static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+            if (!reported.test_and_set(std::memory_order_relaxed)) std::fprintf(stderr, "gfx1100 UD4 mode 1\n");
+            check("native_expert_grouped/gfx1100 UD4 mode 1");
+            return;
+        }
+        if (ud4_mode == 2 || ud4_mode == 3) {
+            if (g_exp_phase != 2) {
+                if (ud4_mode == 3) {
+                    const dim3 gu_grid((unsigned) (L.n_ff / 32), (unsigned) cap_groups);
+                    const size_t sh = (size_t) LDS_NT * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
+                    native_gu_fused_kernel<23><<<gu_grid, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+                } else {
+                    launch_gu<23>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+                    check("native_expert_grouped/gfx1100 UD4 mode 2 GU");
+                    swiglu_q8_1_entries_kernel<<<(unsigned) ((nh_ud4 + 255) / 256), 256, 0, s>>>(gate, up,
+                        grp_start, n_groups, (int) L.n_ff, hq);
+                }
+                check(ud4_mode == 2 ? "native_expert_grouped/gfx1100 UD4 mode 2 GU+SwiGLU" :
+                                      "native_expert_grouped/gfx1100 UD4 mode 3 GU");
+            }
+            if (g_exp_phase != 1) {
+                const dim3 down_grid((unsigned) (L.n_embd / 32), (unsigned) cap_groups);
+                s27_down_kernel<12, true, 4, true><<<down_grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups,
+                                                                            ent_dst, hq, L, out);
+                check(ud4_mode == 2 ? "native_expert_grouped/gfx1100 UD4 mode 2 down" :
+                                      "native_expert_grouped/gfx1100 UD4 mode 3 down");
+            }
+            static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+            if (!reported.test_and_set(std::memory_order_relaxed))
+                std::fprintf(stderr, ud4_mode == 2 ? "gfx1100 UD4 mode 2\n" : "gfx1100 UD4 mode 3\n");
+            return;
+        }
+    }
+#endif
     // [claude] 9: mode 8's fused gate/up + SwiGLU + q8_1 with the default down kernel
-    const bool fused_gu = (em0 == 8 || em0 == 9) && ((kExpLds16 && L.gu_type == 16) || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 || L.gu_type == 23) &&
-                          L.n_ff % 32 == 0;
+    bool gfx1100_iq_gu_fast = false;
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    const bool gfx1100_iq_gu_shape = L.n_embd == 2048 && L.n_ff == 512 && L.had_block == 0 && L.tail_off == 0 &&
+        !v1 && gy == cap_groups && em0 == 0 &&
+        (L.gu_type == 16 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22) &&
+        (L.d_type == 16 || L.d_type == 17 || L.d_type == 18 || L.d_type == 21 || L.d_type == 22);
+    if (gfx1100_iq_gu_shape) {
+        const bool mode93 = g_exp_mode == 93;
+        static const bool gu_fast_enabled = [] {
+            const char* v = std::getenv("STRATA_GFX1100_GU_FAST");
+            return v && v[0] == '1';
+        }();
+        const bool production = g_exp_mode == -1 && gu_fast_enabled &&
+            gfx1100_iq_auto_down16_selected(L.d_type, em0);
+        const bool bench = mode93 && gfx1100_iq_auto_down16_selected(L.d_type, em0);
+        gfx1100_iq_gu_fast = production || bench;
+    }
+#endif
+    const bool fused_gu = gfx1100_iq_gu_fast || ((em0 == 8 || em0 == 9) &&
+        ((kExpLds16 && L.gu_type == 16) || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 || L.gu_type == 23) &&
+        L.n_ff % 32 == 0);
     if (fused_gu && g_exp_phase != 2) {
+        if (gfx1100_iq_gu_fast) {
+            static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+            if (!reported.test_and_set(std::memory_order_relaxed))
+                std::fprintf(stderr, "gfx1100 IQ fused gate-up\n");
+        }
         const dim3 gl((unsigned) (L.n_ff / 32), (unsigned) cap_groups);
         const size_t sh = (size_t) LDS_NT * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
         switch (L.gu_type) {
@@ -6107,6 +6383,43 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     check("native_expert_grouped/swiglu");
     }
     if (g_exp_phase == 1) return;
+#if STRATA_EXP_LAYOUTS
+    if (L.n_embd == 2048 && L.n_ff == 512 && L.had_block == 0 && L.tail_off == 0 &&
+        gfx1100_iq_auto_down16_selected(L.d_type, em0)) {
+        const dim3 gd16((unsigned) ((L.n_embd + 15) / 16), (unsigned) gy);
+        switch (L.d_type) {
+            case 16: native_down_iq3s_16lane_kernel<16><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 17: native_down_iq3s_16lane_kernel<17><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 18: native_down_iq3s_16lane_kernel<18><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 21: native_down_iq3s_16lane_kernel<21><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 22: native_down_iq3s_16lane_kernel<22><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            default: return;
+        }
+        check("native_expert_grouped/down (IQ auto 16-lane)");
+        return;
+    }
+    if ((L.gu_type == 18 || L.gu_type == 21) && L.d_type == 21 && L.n_embd == 2048 && L.n_ff == 512 &&
+        L.had_block == 0 && L.tail_off == 0 && gfx1100_iq3_down16_selected()) {
+        const dim3 gd16((unsigned) ((L.n_embd + 15) / 16), (unsigned) gy);
+        native_down_iq3s_16lane_kernel<21><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        check("native_expert_grouped/down (IQ3_S 16-lane)");
+        return;
+    }
+    if (L.n_embd == 2048 && L.n_ff == 512 && L.had_block == 0 && L.tail_off == 0 &&
+        gfx1100_gsq_down16_selected(L.gu_type, L.d_type, em0)) {
+        const dim3 gd16((unsigned) ((L.n_embd + 15) / 16), (unsigned) gy);
+        switch (L.d_type) {
+            case 16: native_down_iq3s_16lane_kernel<16><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 17: native_down_iq3s_16lane_kernel<17><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 18: native_down_iq3s_16lane_kernel<18><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 22: native_down_iq3s_16lane_kernel<22><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 21: native_down_iq3s_16lane_kernel<21><<<gd16, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            default: return;
+        }
+        check("native_expert_grouped/down (GSQ mixed 16-lane)");
+        return;
+    }
+#endif
     const bool tq_sub8 = (L.d_type == 144 || L.d_type == 146) && !g_old_kernels && !g_no_sub16_gu && L.n_ff == 640 && (tq_stage_on() || tq_sub8_on());   // the trellis down rows as 8-lane rows
     const int d_rows = (!g_old_kernels && !g_no_sub16_gu && L.n_ff == 640) ? (L.d_type == 20 || L.d_type == 40 || tq_sub8 ? 32 : (L.d_type == 42 ? 16 : 8)) : 8;
     const int tq_ch = tq_sub8 ? tq_row_chunks() : 1;   // the staged trellis down kernel takes this many 32-row chunks a block

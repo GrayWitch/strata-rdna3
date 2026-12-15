@@ -16,10 +16,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <string>
@@ -27,6 +29,14 @@
 
 namespace cpu = strata::kernels::cpu;
 namespace K = strata::kernels;
+
+#define CUDA_CHECK(call) do { \
+    const cudaError_t status = (call); \
+    if (status != cudaSuccess) { \
+        std::fprintf(stderr, "CUDA/HIP runtime failure at %s:%d: %s\n", __FILE__, __LINE__, cudaGetErrorString(status)); \
+        std::exit(EXIT_FAILURE); \
+    } \
+} while (0)
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -44,16 +54,17 @@ int main(int argc, char** argv) {
     const int G = std::atoi(argv[3]), T = std::atoi(argv[4]), mref = std::atoi(argv[5]), mode = std::atoi(argv[6]);
     const int iters = argc > 7 ? std::atoi(argv[7]) : 200;
     const int NTOK = 8;
-    if (T < 1 || T > NTOK || G < 1) { std::fprintf(stderr, "tokens 1..8, groups >= 1\n"); return 2; }
+    if (T < 1 || T > NTOK || G < 1 || iters < 1 || layers.empty()) { std::fprintf(stderr, "tokens 1..8, groups >= 1, iters >= 1, and at least one layer are required\n"); return 2; }
     // Flash-Next's expert geometry; [claude] q4lat: BENCH_H / BENCH_FF for another one (Qwen4: 2048 / 512)
     const int64_t H = std::getenv("BENCH_H") ? std::atoll(std::getenv("BENCH_H")) : 2560,
                   FF_FULL = std::getenv("BENCH_FF") ? std::atoll(std::getenv("BENCH_FF")) : 640, FF = FF_FULL;
+    if (H <= 0 || FF_FULL <= 0 || H % 32 || FF_FULL % 32) { std::fprintf(stderr, "BENCH_H and BENCH_FF must be positive multiples of 32\n"); return 2; }
     int failures = 0;
     cudaStream_t s;
-    cudaStreamCreate(&s);
+    CUDA_CHECK(cudaStreamCreate(&s));
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    CUDA_CHECK(cudaEventCreate(&e0));
+    CUDA_CHECK(cudaEventCreate(&e1));
     for (int l : layers) {
         const strata::TensorInfo* t[3] = {};
         const char* roles[3] = {"gate", "up", "down"};
@@ -61,6 +72,7 @@ int main(int argc, char** argv) {
             for (int r = 0; r < 3; ++r)
                 if (ti.name == "blk." + std::to_string(l) + ".ffn_" + roles[r] + "_exps.weight") t[r] = &ti;
         if (!t[0] || !t[1] || !t[2]) { std::printf("layer %d: no expert tensors\n", l); ++failures; continue; }
+        if (t[0]->type != t[1]->type) { std::fprintf(stderr, "layer %d: gate/up tensor types differ\n", l); ++failures; continue; }
         cpu::NativeFmt f;
         std::string err;
         if (!cpu::native_fmt((int) t[0]->type, (int) t[2]->type, H, FF, f, err)) {
@@ -70,11 +82,35 @@ int main(int argc, char** argv) {
         if (!cpu::native_fmt((int) t[0]->type, (int) t[2]->type, H, FF_FULL, ff, err)) {
             std::printf("layer %d: %s\n", l, err.c_str()); ++failures; continue;
         }
+        // GGUF expert tensors are [H, FF, experts] for gate/up and [FF, H, experts] for down.
+        // Validate both logical geometry and the byte ranges before deriving expert pointers.
+        const uint64_t experts = t[0]->shape.size() == 3 ? t[0]->shape[2] : 0;
+        const auto tensor_fits = [&](const strata::TensorInfo* ti, uint64_t bytes) {
+            return ti && ti->offset <= gguf.file_size() - gguf.data_start() &&
+                   bytes <= gguf.file_size() - gguf.data_start() - ti->offset;
+        };
+        if (t[0]->shape.size() != 3 || t[1]->shape.size() != 3 || t[2]->shape.size() != 3 ||
+            t[0]->shape[0] != (uint64_t) H || t[1]->shape[0] != (uint64_t) H ||
+            t[0]->shape[1] != (uint64_t) FF_FULL || t[1]->shape[1] != (uint64_t) FF_FULL ||
+            t[2]->shape[0] != (uint64_t) FF_FULL || t[2]->shape[1] != (uint64_t) H ||
+            t[1]->shape[2] != experts || t[2]->shape[2] != experts || experts < 256 ||
+            experts > std::numeric_limits<uint64_t>::max() / ff.up_off ||
+            experts > std::numeric_limits<uint64_t>::max() / (ff.bytes - ff.down_off) ||
+            !tensor_fits(t[0], ff.up_off * experts) || !tensor_fits(t[1], ff.up_off * experts) ||
+            !tensor_fits(t[2], (ff.bytes - ff.down_off) * experts)) {
+            std::fprintf(stderr, "layer %d: GGUF expert geometry or data range does not match BENCH_H/BENCH_FF\n", l);
+            ++failures; continue;
+        }
+        if ((uint64_t) G > std::numeric_limits<size_t>::max() / f.bytes ||
+            (uint64_t) G > std::numeric_limits<size_t>::max() / f.bytes / (uint64_t) std::max(1, std::atoi(std::getenv("BENCH_ROT") ? std::getenv("BENCH_ROT") : "1")) ||
+            (uint64_t) G > (uint64_t) INT_MAX / (uint64_t) T) {
+            std::fprintf(stderr, "layer %d: requested benchmark size overflows\n", l); ++failures; continue;
+        }
         const size_t dsz = f.bytes - f.down_off, dsz_full = ff.bytes - ff.down_off;
         const size_t drow = dsz / H, drow_full = dsz_full / H;
         std::vector<uint8_t> blobs((size_t) G * f.bytes);
         for (int g = 0; g < G; ++g) {
-            const size_t E = (size_t) ((g * 37 + 5) % 256);
+            const size_t E = (size_t) (((uint64_t) g * 37 + 5) % 256);
             uint8_t* b = blobs.data() + (size_t) g * f.bytes;
             std::memcpy(b, gguf.tensor_data(*t[0]) + E * ff.up_off, f.up_off);
             std::memcpy(b + f.up_off, gguf.tensor_data(*t[1]) + E * ff.up_off, f.up_off);
@@ -101,16 +137,16 @@ int main(int argc, char** argv) {
         const int ROT = std::getenv("BENCH_ROT") ? std::max(1, std::atoi(std::getenv("BENCH_ROT"))) : 1;
         std::vector<unsigned long long*> dptrs(ROT);
         int rot_i = 0;
-        cudaMalloc((void**) &dblob, blobs.size() * ROT);
-        cudaMalloc(&dx, x.size() * 4);
-        cudaMalloc(&dxq, (size_t) NTOK * H / 32 * 36);
-        cudaMalloc(&dscr, K::native_expert_scratch_bytes(CAPE, FF));
-        cudaMalloc((void**) &dout, (size_t) NE * H * 4);
-        cudaMalloc((void**) &dptr, (size_t) G * 8);
-        cudaMalloc((void**) &dstart, (size_t) (G + 1) * 4);
-        cudaMalloc((void**) &dn, 4);
-        cudaMalloc((void**) &ddst, (size_t) NE * 4);
-        cudaMalloc((void**) &dtok, (size_t) NE * 4);
+        CUDA_CHECK(cudaMalloc((void**) &dblob, blobs.size() * ROT));
+        CUDA_CHECK(cudaMalloc(&dx, x.size() * 4));
+        CUDA_CHECK(cudaMalloc(&dxq, (size_t) NTOK * H / 32 * 36));
+        CUDA_CHECK(cudaMalloc(&dscr, K::native_expert_scratch_bytes(CAPE, FF)));
+        CUDA_CHECK(cudaMalloc((void**) &dout, (size_t) NE * H * 4));
+        CUDA_CHECK(cudaMalloc((void**) &dptr, (size_t) G * 8));
+        CUDA_CHECK(cudaMalloc((void**) &dstart, (size_t) (G + 1) * 4));
+        CUDA_CHECK(cudaMalloc((void**) &dn, 4));
+        CUDA_CHECK(cudaMalloc((void**) &ddst, (size_t) NE * 4));
+        CUDA_CHECK(cudaMalloc((void**) &dtok, (size_t) NE * 4));
         for (int g = 0; g < G; ++g) {
             ptr[g] = (unsigned long long) (dblob + (size_t) g * f.bytes);
             start[g] = g * T;
@@ -120,37 +156,39 @@ int main(int argc, char** argv) {
             }
         }
         start[G] = NE;
-        cudaMemcpy(dblob, blobs.data(), blobs.size(), cudaMemcpyHostToDevice);
         for (int r = 0; r < ROT; ++r) {
-            cudaMalloc((void**) &dptrs[r], (size_t) G * 8);
+            CUDA_CHECK(cudaMalloc((void**) &dptrs[r], (size_t) G * 8));
             std::vector<unsigned long long> pr(ptr);
             for (auto& v : pr) v += (unsigned long long) r * blobs.size();
-            if (r) cudaMemcpy(dblob + (size_t) r * blobs.size(), blobs.data(), blobs.size(), cudaMemcpyHostToDevice);
-            cudaMemcpy(dptrs[r], pr.data(), (size_t) G * 8, cudaMemcpyHostToDevice);
+            if (r) CUDA_CHECK(cudaMemcpy(dblob + (size_t) r * blobs.size(), blobs.data(), blobs.size(), cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(dptrs[r], pr.data(), (size_t) G * 8, cudaMemcpyHostToDevice));
         }
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dptr, ptr.data(), (size_t) G * 8, cudaMemcpyHostToDevice);
-        cudaMemcpy(dstart, start.data(), (size_t) (G + 1) * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dn, &G, 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(ddst, dst.data(), (size_t) NE * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dtok, tok.data(), (size_t) NE * 4, cudaMemcpyHostToDevice);
+        CUDA_CHECK(cudaMemcpy(dblob, blobs.data(), blobs.size(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dptr, ptr.data(), (size_t) G * 8, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dstart, start.data(), (size_t) (G + 1) * 4, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dn, &G, 4, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(ddst, dst.data(), (size_t) NE * 4, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dtok, tok.data(), (size_t) NE * 4, cudaMemcpyHostToDevice));
         K::quantize_q8_1_rows((const float*) dx, NTOK, H, dxq, s);
+        CUDA_CHECK(cudaGetLastError());
         auto run = [&](int m, int phase) {
             K::native_expert_set_mode(m, phase);
             K::native_expert_grouped(L, dptrs[rot_i++ % ROT], dstart, dn, ddst, dtok, CAP, CAPE, dxq, dscr, dout, s);
+            CUDA_CHECK(cudaGetLastError());
         };
         std::vector<float> ref((size_t) NE * H), got((size_t) NE * H);
-        cudaMemsetAsync(dout, 0xff, got.size() * 4, s);
+        CUDA_CHECK(cudaMemsetAsync(dout, 0xff, got.size() * 4, s));
         run(mref, 0);
-        cudaMemcpyAsync(ref.data(), dout, ref.size() * 4, cudaMemcpyDeviceToHost, s);
-        cudaMemsetAsync(dout, 0xff, got.size() * 4, s);
+        CUDA_CHECK(cudaMemcpyAsync(ref.data(), dout, ref.size() * 4, cudaMemcpyDeviceToHost, s));
+        CUDA_CHECK(cudaMemsetAsync(dout, 0xff, got.size() * 4, s));
         run(mode, 0);
-        cudaMemcpyAsync(got.data(), dout, got.size() * 4, cudaMemcpyDeviceToHost, s);
-        if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("layer %d: CUDA error\n", l); return 1; }
+        CUDA_CHECK(cudaMemcpyAsync(got.data(), dout, got.size() * 4, cudaMemcpyDeviceToHost, s));
+        CUDA_CHECK(cudaStreamSynchronize(s));
         size_t ndiff = 0;
         double worst = 0;
         for (size_t i = 0; i < ref.size(); ++i)
-            if (std::memcmp(&ref[i], &got[i], 4) != 0) {
+            if (!std::isfinite(ref[i]) || !std::isfinite(got[i]) || std::memcmp(&ref[i], &got[i], 4) != 0) {
                 ++ndiff;
                 worst = std::fmax(worst, std::fabs((double) ref[i] - got[i]) / (std::fabs((double) ref[i]) + 1e-6));
             }
@@ -158,27 +196,27 @@ int main(int argc, char** argv) {
         auto time = [&](int m, int phase) {
             if (graph) {
                 cudaGraph_t gr; cudaGraphExec_t ge;
-                cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal);
+                CUDA_CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
                 for (int i = 0; i < iters; ++i) run(m, phase);
-                cudaStreamEndCapture(s, &gr);
-                cudaGraphInstantiate(&ge, gr, nullptr, nullptr, 0);
-                cudaGraphLaunch(ge, s); cudaGraphLaunch(ge, s);
-                cudaEventRecord(e0, s);
-                cudaGraphLaunch(ge, s);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                CUDA_CHECK(cudaStreamEndCapture(s, &gr));
+                CUDA_CHECK(cudaGraphInstantiate(&ge, gr, nullptr, nullptr, 0));
+                CUDA_CHECK(cudaGraphLaunch(ge, s)); CUDA_CHECK(cudaGraphLaunch(ge, s));
+                CUDA_CHECK(cudaEventRecord(e0, s));
+                CUDA_CHECK(cudaGraphLaunch(ge, s));
+                CUDA_CHECK(cudaEventRecord(e1, s));
+                CUDA_CHECK(cudaEventSynchronize(e1));
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
-                cudaGraphExecDestroy(ge); cudaGraphDestroy(gr);
+                CUDA_CHECK(cudaEventElapsedTime(&ms, e0, e1));
+                CUDA_CHECK(cudaGraphExecDestroy(ge)); CUDA_CHECK(cudaGraphDestroy(gr));
                 return 1e3 * ms / iters;
             }
             for (int i = 0; i < 10; ++i) run(m, phase);
-            cudaEventRecord(e0, s);
+            CUDA_CHECK(cudaEventRecord(e0, s));
             for (int i = 0; i < iters; ++i) run(m, phase);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
+            CUDA_CHECK(cudaEventRecord(e1, s));
+            CUDA_CHECK(cudaEventSynchronize(e1));
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            CUDA_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             return 1e3 * ms / iters;
         };
         const double gu_b = (double) G * 2 * f.up_off, d_b = (double) G * dsz;
@@ -202,9 +240,11 @@ int main(int argc, char** argv) {
             ++failures;
         }
         K::native_expert_set_mode(-1, 0);
-        cudaFree(dblob); cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout); cudaFree(dptr); for (auto* d : dptrs) cudaFree(d);
-        cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
+        CUDA_CHECK(cudaFree(dblob)); CUDA_CHECK(cudaFree(dx)); CUDA_CHECK(cudaFree(dxq)); CUDA_CHECK(cudaFree(dscr));
+        CUDA_CHECK(cudaFree(dout)); CUDA_CHECK(cudaFree(dptr)); for (auto* d : dptrs) CUDA_CHECK(cudaFree(d));
+        CUDA_CHECK(cudaFree(dstart)); CUDA_CHECK(cudaFree(dn)); CUDA_CHECK(cudaFree(ddst)); CUDA_CHECK(cudaFree(dtok));
     }
     std::printf("native_expert_bench: %d differing\n", failures);
+    CUDA_CHECK(cudaEventDestroy(e0)); CUDA_CHECK(cudaEventDestroy(e1)); CUDA_CHECK(cudaStreamDestroy(s));
     return failures ? 1 : 0;
 }

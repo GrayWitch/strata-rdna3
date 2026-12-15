@@ -540,7 +540,17 @@ class Telemetry:
         self.now: dict = {}
         self.hist = collections.defaultdict(lambda: collections.deque(maxlen=HISTORY))
         idx = list(gpu_indices) if gpu_indices and len(gpu_indices) > 1 else [gpu_index]
-        self.gpus = [(i, gpu_reader(i, amd)) for i in idx]
+        # Only the background monitor owns a sensor stream, never one-shot memory probes.
+        cards = windows_amd_cards() if amd and sys.platform == 'win32' else []
+        def reader(i):
+            if 0 <= i < len(cards):
+                try:
+                    from serve.win_amd import Radeon
+                    return Radeon(cards[i])
+                except (OSError, AttributeError, ValueError):
+                    pass
+            return gpu_reader(i, amd)
+        self.gpus = [(i, reader(i)) for i in idx]
         self.gpus = [(i, g) for i, g in self.gpus if g.ok()] or self.gpus[:1]
         self.gpu = self.gpus[0][1]
         try:
@@ -551,10 +561,7 @@ class Telemetry:
         self.fallback = _CpuRamFallback()
         gpu_name = " + ".join(g.name() or "?" for _, g in self.gpus) if self.gpu.ok() else None
         win_amd = None
-        if gpu_name is None and amd and os.name == "nt":
-            # #1587: no readings for an AMD card on Windows yet, but its name (and VRAM size) are in the registry, so the
-            # dashboard and strata_bench do not call the run "CPU only".  The class order is taken as HIP's order.
-            cards = windows_amd_cards()
+        if cards:
             win_amd = [cards[i] for i in idx if 0 <= i < len(cards)] or cards[:1]
             gpu_name = " + ".join(c["name"] for c in win_amd) if win_amd else None
         # the macOS reader knows the device's working set (the VRAM budget of the unified memory); None elsewhere
@@ -567,10 +574,7 @@ class Telemetry:
             "gpu_vram_total_mib": (sum(c["vram_bytes"] for c in win_amd) >> 20
                                    if win_amd and all(c["vram_bytes"] for c in win_amd) else vram_total),
             "gpu_count": len(self.gpus),
-            # #1380: the AMD readings are the amdgpu driver's Linux sysfs files; a Windows AMD card has none yet, and the
-            # dashboard said "not readable (NVML)" or showed empty tiles with no word why
-            "gpu_note": ("no GPU load or VRAM readings for AMD cards on Windows yet (Linux reads them from the amdgpu "
-                         "driver); the engine's own VRAM figures are in its log" if amd and not self.gpu.ok()
+            "gpu_note": ("AMD 驱动未提供监控数据" if cards and not self.gpu.ok()
                          else getattr(self.gpu, "note", None)),
             "cpu_name": _cpu_name(),
             "cores": (self.ps.cpu_count(logical=False) if self.ps else None) or None,
@@ -650,6 +654,9 @@ class Telemetry:
                     v = s.get(k)
                     self.hist[k].append(round(v, 2) if isinstance(v, float) else v)
             self._stop.wait(1.0)
+        for _, reader in self.gpus:
+            if hasattr(reader, 'close'):
+                reader.close()
 
     def snapshot(self):
         with self.lock:

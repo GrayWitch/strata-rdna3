@@ -59,7 +59,7 @@ static double rel(const std::vector<float>& a, const std::vector<float>& b) {
 
 namespace {
 constexpr int NT = 3, E = 7;
-constexpr int64_t H = 2560, FF = 640;
+constexpr int64_t H = 2048, FF = 512; // Local Qwen4 validation geometry.
 
 // The three ways and the dequantizers for one expert blob; returns the number of failed checks.
 int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int seed, const std::string& label,
@@ -690,14 +690,16 @@ int check_gguf_embd(const char* path, int n, cudaStream_t s) {
 // APR: a GGUF's PLE table through PleTable (the engine's reader; mapped and direct SSD I/O), `n` random rows of 16
 // heads against ggml's to_float of the same bytes, bit for bit (Gyro-M's Q8_0 table; IQ4_NL for the others)
 int check_gguf_ple(const char* path, int n) {
-    const strata::GgufModel model(strata::gguf_split_paths(path));
-    size_t at = 0;
-    const strata::TensorInfo* t = model.find("per_layer_token_embd.weight", &at);
-    if (!t) { std::printf("%s: no per_layer_token_embd.weight\n", path); return 1; }
-    const std::string shard = model.shard(at).path();
-    const uint8_t* table = model.shard(at).tensor_data(*t);
+    const strata::GgufFile file(path);
+    const auto* t = file.find("per_layer_token_embd.weight");
+    if (!t || t->shape.size() != 2 || t->shape[0] != strata::kernels::PLE_HEAD_DIM) {
+        std::printf("%s: no PLE table with the engine's row width\n", path); return 1;
+    }
+    const int dim = strata::kernels::PLE_HEAD_DIM;
+    const std::string shard = file.path();
+    const uint8_t* table = file.tensor_data(*t);
     const int type = (int) t->type;
-    const size_t rb = ggml_row_size((ggml_type) type, 160);
+    const size_t rb = ggml_row_size((ggml_type) type, dim);
     const uint64_t rows = t->shape[1];
     const auto* tr = ggml_get_type_traits((ggml_type) type);
     std::mt19937 rng(23);
@@ -711,12 +713,12 @@ int check_gguf_ple(const char* path, int n) {
         io.mode = mode;
         std::string err;
         if (!ple.open(shard, err, io)) { std::printf("PleTable open (%s): %s\n", mode == strata::kernels::PleIo::Direct ? "direct" : "mmap", err.c_str()); ++failures; continue; }
-        std::vector<float> got(r16.size() * 160), want(160);
+        std::vector<float> got(r16.size() * dim), want(dim);
         if (!ple.gather_batch(r16.data(), (size_t) n, got.data(), err)) { std::printf("gather_batch: %s\n", err.c_str()); ++failures; continue; }
         size_t rows_differ = 0;
         for (size_t i = 0; i < r16.size(); ++i) {
-            tr->to_float(table + (size_t) r16[i] * rb, want.data(), 160);
-            rows_differ += std::memcmp(want.data(), got.data() + i * 160, 160 * 4) != 0;
+            tr->to_float(table + (size_t) r16[i] * rb, want.data(), dim);
+            rows_differ += std::memcmp(want.data(), got.data() + i * dim, dim * 4) != 0;
         }
         std::printf("%s PLE table (%s via PleTable as %s, %s I/O): %zu random rows, %zu differ from ggml to_float\n",
                     path, ggml_type_name((ggml_type) type), ple.format(),
