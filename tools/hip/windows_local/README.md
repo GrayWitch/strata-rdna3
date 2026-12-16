@@ -6,23 +6,23 @@
 
 请自行准备与当前 Strata 版本匹配的部署根目录及以下内容：
 
-- `runtime/python`：包含 `python.exe` 及所需 Python 包。
+- `runtime/python`：包含 `python.exe`、Tk/Tcl 和带 `ImageTk` 的 Pillow。
 - `runtime/rocm`、`bin`：HIP/ROCm 运行库与 Strata 执行文件；示例支持通用 `bin/strata.exe` 和 `bin/ud4/strata.exe` 引擎布局。
 - `frontend`：服务端代码、GGUF 转换工具、分词器及 Qwen4 配套数据。
 - `gguf-py`、模型文件和相应模型目录；导入脚本按双分片 Qwen4-35B-A3B 模型设计。
 
-这些依赖不包含在本示例中。更新已有部署时，请一起复制 `core.py`、`model_profiles.py`、`hip_device.py`、`import_qwen4.py` 和管理器脚本。已有标准导入目录和早期 GSQ 目录均可直接使用，不必重新制作权重包。
+这些依赖不包含在本示例中。更新已有部署时，请一起复制 `core.py`、`model_profiles.py`、`hip_device.py`、`import_qwen4.py` 和全部 `manager*.py` 模块。已有标准导入目录和早期 GSQ 目录均可直接使用，不必重新制作权重包。
 
 ## 日常启动：一个管理器就够了
 
-打开 `Strata.exe`（无启动器时打开 `启动-模型管理器.cmd`），选择模型、上下文，点击「启动服务」。看到「已就绪」后即可打开聊天。要换模型或上下文，先停止服务。管理器只在服务就绪后记住这次选择，下次打开不会自行启动推理。删除 `state/manager-prefs.json` 可恢复初始选择，不会删除模型或校准数据。
+打开 `Strata.exe`（无启动器时打开 `启动-模型管理器.cmd`），在左侧模型库选模型，在右侧选上下文，点击「启动服务」。看到「已就绪」后即可打开聊天。要换模型或上下文，先停止服务。管理器只在服务就绪后记住这次选择，下次打开不会自行启动推理。删除 `state/manager-prefs.json` 可恢复初始选择，不会删除模型或校准数据。
 
 MTP、思考强度和 GSQ / Swift 的可选快速预填充在「高级设置」里。专家传输是否使用加速路径仍由本机设置和已有校准记录决定，不会在管理器中自动跑分。下文专用脚本供手动对照，不是日常启动的前置步骤。
 
 ## 从原始 GGUF 导入
 
 1. 打开管理器，点「导入 GGUF」，依次选择主分片和配套第二分片。也可以选明确与该模型配套的 n-gram 表。
-2. 在下拉框中选中导入的目录，启动服务。管理器日志会显示设备、选中的配置及原因。旧的单模型启动脚本仍指向示例目录，改名后请用管理器。
+2. 在左侧模型库选中导入的模型（「高级设置」可查看实际目录名），启动服务。右上角「运行日志」会显示设备、选中的配置及原因。旧的单模型启动脚本仍指向示例目录，改名后请用管理器。
 3. 在 `logs/worker.log` 核对运行时标记。GSQ 和 Swift 都有 `gfx1100 IQ auto 16-lane down`；GSQ 还有 `gfx1100 IQ fused gate-up`，Swift 预填充可见 `gfx1100 IQ prefill tile 5`。长上下文触发快速 KV 读取时可见 `gfx1100 fast KV streaming`。配置命中并不代表每个请求都调用了所有内核。
 
 在部署目录中也可以使用 PowerShell：
