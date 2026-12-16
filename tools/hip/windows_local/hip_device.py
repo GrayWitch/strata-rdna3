@@ -37,8 +37,16 @@ def _probe_in_child(dll_path):
         result = hip.hipDeviceTotalMem(ctypes.byref(total), 0)
         if result != 0:
             return {'error': 'hipDeviceTotalMem', 'code': result}
-        return {'count': count.value, 'name': name.value.decode('utf-8'),
-                'gpu_mib': total.value // (1024 * 1024)}
+        device = {'count': 1, 'name': name.value.decode('utf-8'), 'gpu_mib': total.value >> 20}
+        # A failed optional query must not invalidate previously working model profiles.
+        try:
+            free, capacity = ctypes.c_size_t(), ctypes.c_size_t()
+            if (hip.hipMemGetInfo(ctypes.byref(free), ctypes.byref(capacity)) == 0
+                    and free.value <= total.value and capacity.value > 0):
+                device['free_mib'] = free.value >> 20
+        except (OSError, AttributeError, ctypes.ArgumentError):
+            pass
+        return device
     except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
         return {'error': 'read'}
 
@@ -70,11 +78,13 @@ def _device_info(data):
         raise ValueError
     if count != 1 and data.keys() == {'count'}:
         return dict(_failure(f'检测到 {count} 个 HIP 设备，快路径要求恰好 1 个'), count=count)
-    if count != 1 or data.keys() != {'count', 'name', 'gpu_mib'}:
+    if count != 1 or data.keys() - {'free_mib'} != {'count', 'name', 'gpu_mib'}:
         raise ValueError
     name, mib = data['name'], data['gpu_mib']
     if (not isinstance(name, str) or not name.strip() or not name.isprintable()
             or len(name) > 255 or type(mib) is not int or mib <= 0):
+        raise ValueError
+    if 'free_mib' in data and (type(data['free_mib']) is not int or not 0 <= data['free_mib'] <= mib):
         raise ValueError
     supported = name == _TARGET
     return dict(data, supported=supported,

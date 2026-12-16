@@ -115,6 +115,12 @@ def run_long(opener, base, model, seed, *, max_tokens=None, context=None):
         context = CONTEXT_TOKENS
     offset = context - CONTEXT_TOKENS
     prompt, facts, prompt_tokens = _build_prompt(opener, base, model, seed, offset=offset)
+    return _send_prompt(opener, base, model, seed, max_tokens, context, prompt, facts, prompt_tokens)
+
+
+def _send_prompt(opener, base, model, seed, max_tokens, context, prompt, facts, prompt_tokens):
+    """Stream and validate one prepared synthetic document, including a possible prefix hit."""
+    offset = context - CONTEXT_TOKENS
     started = time.perf_counter()
     body = {
         "model": model,

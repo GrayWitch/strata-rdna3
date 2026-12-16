@@ -51,6 +51,7 @@ ctx = tk.StringVar(value="104K")
 spec = tk.StringVar(value="4")
 fast_iq3 = tk.BooleanVar(value=False)
 proc = mode = None
+import_complete = False
 events = queue.Queue()
 models = {}
 rows = {}
@@ -74,6 +75,7 @@ def paint_status(c, width, height):
         "已就绪": TEAL,
         "启动失败": "#bc4350",
         "导入失败": "#bc4350",
+        "校准失败": "#bc4350",
     }.get(state, "#c18436")
     x = width - px(2) - font(14).measure(state)
     c.label(x, height / 2, state, font(14), MUTED if state in ("未运行", "已停止") else color)
@@ -184,8 +186,10 @@ def busy(active):
         enabled=not active, caption="启动服务" if models else "导入模型", symbol="play" if models else "add"
     )
     if active:
-        go.change(caption="加载模型中…" if mode == "serve" else "导入模型中…", symbol="")
-        secondary.change(enabled=mode == "serve", caption="停止", symbol="stop", variant="danger")
+        caption = "加载模型中…" if mode == "serve" else "校准中…" if mode == "tune" else "导入模型中…"
+        go.change(caption=caption, symbol="")
+        can_stop = mode in ("serve", "tune") or (mode == "add-tune" and import_complete)
+        secondary.change(enabled=can_stop, caption="停止", symbol="stop", variant="danger")
     else:
         secondary.change(enabled=False, caption="打开聊天", symbol="chat", variant="outline")
 
@@ -232,6 +236,41 @@ def show_settings():
         anchor="w", pady=(px(5), px(22))
     )
 
+    label(
+        content,
+        f"按 {ctx.get()} 上下文测试三轮，使用 MTP 4 和 xhigh。",
+        12,
+        color=MUTED,
+    ).pack(anchor="w", pady=(0, px(10)))
+
+    def tune_current():
+        if not model.get():
+            messagebox.showinfo("无法校准", "请先选择当前模型。", parent=dialog)
+            return
+        if draft.get() != "4" or thinking.get() != "xhigh" or fast.get():
+            messagebox.showwarning(
+                "高级设置不符合",
+                "本地校准要求 MTP 草稿长度为 4、思考强度为 xhigh，并关闭快速读取长文。\n"
+                "请先手动调整高级设置；当前参数不会被更改。",
+                parent=dialog,
+            )
+            return
+        if not messagebox.askyesno(
+            "确认本地校准",
+            f"将使用当前上下文 {ctx.get()} 对当前模型进行三轮校准。\n过程耗时较长并会占用 GPU，确认后开始？",
+            parent=dialog,
+        ):
+            return
+        spec.set(draft.get())
+        effort.set(thinking.get())
+        fast_iq3.set(fast.get())
+        dialog.destroy()
+        launch("tune", model.get(), str(int(ctx.get()[:-1]) * 1024))
+
+    Button(content, "校准当前模型", "settings", tune_current, variant="outline", width=370).pack(
+        fill="x", pady=(0, px(17))
+    )
+
     def accept():
         spec.set(draft.get())
         effort.set(thinking.get())
@@ -275,7 +314,7 @@ def copy():
 
 
 def service_action():
-    if proc and mode == "serve":
+    if proc:
         stop()
 
 
@@ -428,12 +467,21 @@ def pick():
         initialdir=str(Path(a).parent),
         filetypes=[("GGUF", "*.gguf")],
     )
-    if b and messagebox.askokcancel(
-        "导入模型",
-        "将生成独立模型文件，保存在安装目录的 models 中。\n原始文件不变。预计预留 %.1f GiB。\n导入过程中请保持窗口开启。"
-        % ((Path(a).stat().st_size + Path(b).stat().st_size) / 2**30 + 4),
-    ):
-        launch("add", a, b)
+    if b:
+        space = (Path(a).stat().st_size + Path(b).stat().st_size) / 2**30 + 4
+        choice = messagebox.askyesnocancel(
+            "导入模型",
+            "将生成独立模型文件，保存在安装目录的 models 中。\n"
+            f"原始文件不变。预计预留 {space:.1f} GiB。导入过程中请保持窗口开启。\n\n"
+            f"导入成功后，是否使用当前上下文 {ctx.get()} 自动进行三轮本地校准？\n"
+            "校准可能需要几十分钟并会占用 GPU。\n"
+            "是：导入后校准　 否：仅导入　 取消：放弃",
+            default=messagebox.NO,
+        )
+        if choice is not None:
+            action = "add-tune" if choice else "add"
+            args = (a, b, str(int(ctx.get()[:-1]) * 1024)) if choice else (a, b)
+            launch(action, *args)
 
 
 def start():
@@ -443,7 +491,8 @@ def start():
 
 
 def stop():
-    if proc and proc.poll() is None and mode == "serve":
+    can_stop = mode == "serve" or mode == "tune" or (mode == "add-tune" and import_complete)
+    if proc and proc.poll() is None and can_stop:
         subprocess.run(
             [
                 str(Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"),
@@ -461,7 +510,7 @@ def stop():
 
 
 def launch(action, *args):
-    global proc, mode
+    global proc, mode, import_complete
     if proc:
         return
     child_env = dict(ENV)
@@ -481,17 +530,21 @@ def launch(action, *args):
         messagebox.showerror("无法启动任务", str(exc))
         return
     mode = action
-    status.set("正在加载" if action == "serve" else "导入中")
+    import_complete = False
+    status.set("正在加载" if action == "serve" else "校准中" if action == "tune" else "导入中")
     busy(True)
     text.configure(state="normal")
     text.delete("1.0", "end")
     say("请稍候…")
+    if action in ("tune", "add-tune"):
+        open_log()
     threading.Thread(target=watch, args=(proc, action), daemon=True).start()
 
 
 def watch(p, action):
     ready = False
     loading = False
+    imported = False
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with (ROOT / "logs" / f"{action}.log").open("rb") as stream:
         while True:
@@ -501,6 +554,9 @@ def watch(p, action):
                 # Wait for our own launcher to check the port before probing an existing server.
                 loading = loading or message.startswith("正在加载 ")
                 events.put(("line", message[-400:]))
+                if action == "add-tune" and not imported and message.startswith("导入完成："):
+                    imported = True
+                    events.put(("imported", p))
             if rc is not None:
                 events.put(("done", (rc, p, action)))
                 return
@@ -519,7 +575,7 @@ def watch(p, action):
 
 
 def tick():
-    global proc
+    global proc, import_complete
     while not events.empty():
         kind, value = events.get()
         if kind == "line":
@@ -539,6 +595,13 @@ def tick():
                         "fast_iq3": fast_iq3.get(),
                     },
                 )
+        elif kind == "imported":
+            p = value
+            if proc is p and mode == "add-tune":
+                import_complete = True
+                status.set("校准中")
+                go.change(caption="校准中…")
+                secondary.change(enabled=True, caption="停止", symbol="stop", variant="danger")
         else:
             rc, p, action = value
             if proc is p:
@@ -546,11 +609,18 @@ def tick():
                 refresh()
                 busy(False)
                 if status.get() != "已停止":
-                    status.set(
-                        ("导入失败" if action == "add" else "启动失败")
-                        if rc
-                        else ("已导入" if action == "add" else "已停止")
-                    )
+                    if action in ("add", "add-tune"):
+                        if action == "add-tune":
+                            final_status = (
+                                ("校准失败" if import_complete else "导入失败") if rc else "校准完成"
+                            )
+                        else:
+                            final_status = "导入失败" if rc else "已导入"
+                    elif action == "tune":
+                        final_status = "校准失败" if rc else "校准完成"
+                    else:
+                        final_status = "启动失败" if rc else "已停止"
+                    status.set(final_status)
                     if rc:
                         open_log()
     w.after(350, tick)
@@ -558,10 +628,11 @@ def tick():
 
 def close():
     if proc and proc.poll() is None:
-        if mode == "add":
+        if mode in ("add", "add-tune") and not import_complete:
             messagebox.showinfo("正在导入", "请等待导入完成再退出。")
             return
-        if not messagebox.askyesno("退出", "同时停止推理服务并退出？"):
+        prompt = "同时停止推理服务并退出？" if mode == "serve" else "同时停止当前校准任务并退出？"
+        if not messagebox.askyesno("退出", prompt):
             return
         stop()
     w.destroy()

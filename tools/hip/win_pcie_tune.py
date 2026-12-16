@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -57,9 +59,68 @@ def _build_env(core):
     return {k: str(v) for k, v in core.ENV.items() if k.upper() in allowed and v is not None}
 
 
+def _is_launcher(pid, root):
+    """The waiting GUI stub has the same basename as the engine under bin/."""
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buf))
+            if not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)):
+                return False
+            return Path(buf.value).samefile(root / "Strata.exe")
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def engine_pids(root):
+    return {pid for pid in swift.strata_pids() if not _is_launcher(pid, root)}
+
+
+def _stop_test(proc):
+    if proc.poll() is None:
+        subprocess.run(
+            [
+                str(Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"),
+                "/PID",
+                str(proc.pid),
+                "/T",
+                "/F",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+
+def _yield_to_manager(proc, done):
+    # Only stop the isolated process tree we started. Never touch the user's service.
+    while not done.wait(1):
+        if proc.poll() is not None:
+            return
+        try:
+            with socket.create_connection(("127.0.0.1", 18993), timeout=0.25):
+                pass
+        except OSError:
+            continue
+        print("本地服务已启动，正在停止本次校准。", file=sys.stderr, flush=True)
+        _stop_test(proc)
+        return
+
+
 @contextmanager
 def _service(core, args, arm, base_cfg, base_env, rnd):
-    if swift.existing_strata():
+    if engine_pids(args.deploy):
         raise RuntimeError("发现已有 strata.exe 进程，停止以保证隔离")
     logs = args.deploy / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -114,12 +175,12 @@ def _service(core, args, arm, base_cfg, base_env, rnd):
         "--parallel",
         "1",
     ]
-    before = swift.strata_pids()
-    if before:
+    if engine_pids(args.deploy):
         raise RuntimeError("检测到其他服务启动，中止")
     print(f"{rnd}/3 {arm}: {root}", flush=True)
     frontend_log = (root / "frontend.log").open("wb", buffering=0)
-    proc = None
+    proc = monitor = None
+    done = threading.Event()
     try:
         proc = subprocess.Popen(
             cmd,
@@ -130,6 +191,10 @@ def _service(core, args, arm, base_cfg, base_env, rnd):
             stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        if port != 18993:
+            task = threading.Thread(target=_yield_to_manager, args=(proc, done), daemon=True)
+            task.start()
+            monitor = task
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -145,23 +210,20 @@ def _service(core, args, arm, base_cfg, base_env, rnd):
         model = swift.request_json(opener, base + "/v1/models")["data"][0]["id"]
         yield opener, base, model, root / "worker.log"
     finally:
+        done.set()
+        if monitor is not None:
+            monitor.join(timeout=2)
         if proc is not None:
-            if proc.poll() is None:
-                subprocess.run(
-                    ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+            _stop_test(proc)
             try:
                 proc.wait(timeout=20)
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError("测试服务未能退出") from exc
         frontend_log.close()
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and (swift.strata_pids() - before):
+        while time.monotonic() < deadline and engine_pids(args.deploy):
             time.sleep(0.25)
-        if swift.strata_pids() - before:
+        if engine_pids(args.deploy):
             raise RuntimeError("检测到残留服务，停止测试")
 
 

@@ -48,6 +48,14 @@ class DeviceProbeTests(unittest.TestCase):
                 if os.name == 'nt':
                     self.assertTrue(opts['creationflags'] & subprocess.CREATE_NO_WINDOW)
 
+    def test_optional_free_vram_is_bounded(self, run):
+        for value in (0, 19200, 20480):
+            run.return_value = reply(dict(GPU, free_mib=value))
+            self.assertEqual(hip_device.probe_device(DLL)['free_mib'], value)
+        for value in (True, -1, 20481, '19200'):
+            run.return_value = reply(dict(GPU, free_mib=value))
+            self.assertFalse(hip_device.probe_device(DLL)['supported'])
+
     def test_device_and_runtime_mismatches(self, run):
         for data, reason in [({'count': 0}, '0 个'), ({'count': 2}, '2 个'),
                              (dict(GPU, name='AMD Radeon RX 7900 XTX'), '型号'),

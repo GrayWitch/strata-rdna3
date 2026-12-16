@@ -43,6 +43,7 @@ def add(main,ple):
  finally:
   if temp.exists() and temp.resolve().parent==MODELS.resolve() and temp.name.startswith('.import-'):shutil.rmtree(temp)
  log('导入完成：'+name)
+ return name
 
 def fast_memory_available():
  try:
@@ -58,7 +59,7 @@ def fast_memory_available():
   return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))) and m.ullAvailPhys>=22*2**30 and m.ullAvailPageFile>=int(29.5*2**30)
  except (OSError,AttributeError,ImportError,ValueError):return False
 
-def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False):
+def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True):
  saved_path=sys.path[:]
  _pcie_apply=None
  _local_auto=None
@@ -154,7 +155,25 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False):
    reason+='；XL 8192 自动候选命中 PCIe kernel，但可用物理内存或提交空间不足，回退到 2048 prefill'
   else:reason+='；XL 8192 自动候选没有命中 PCIe kernel 记录，回退到 2048 prefill'
   cfg['profile_reason']=reason
- return _pcie_apply(ROOT,cfg) if _pcie_apply else cfg
+ cfg=_pcie_apply(ROOT,cfg) if _pcie_apply else cfg
+ # Explicit launch flags and previous PCIe wins always take precedence. Never benchmark on startup.
+ if (use_tuning and local_launch and prefill==2048 and '--pcie-mode' not in cfg['args'] and int(spec)==4 and effort=='xhigh'
+     and not any(k in os.environ for k in ('STRATA_LOCAL_AUTO_PCIE','STRATA_LOCAL_XL_PCIE_KERNEL',
+                'STRATA_LOCAL_XL_PREFILL_8192','STRATA_LOCAL_IQ3_PREFILL_4096'))
+     and os.environ.get('STRATA_LOCAL_TUNING','1')=='1' and (ROOT/'state/local-tuning').is_dir()):
+  try:
+   sys.path.insert(0,str(ROOT))
+   import tune_policy
+   if fast_memory_available() and tune_policy.vram_available(cfg):
+    tuned=tune_policy.apply(ROOT,cfg,ample=True)
+    # Never stack a tail checkpoint on a separately measured parameter change.
+    if tuned is cfg and int(ctx) in (32768,65536):
+     import tail_policy
+     tuned=tail_policy.apply(ROOT,cfg)
+    cfg=tuned
+  except (ImportError,OSError,ValueError,TypeError,AttributeError):pass
+  finally:sys.path[:]=saved_path
+ return cfg
 
 def read_api_key():
  path=ROOT/'api_key.txt'
@@ -194,12 +213,25 @@ def serve(key,*options):
  log('正在加载 '+c['model_name']+'  监听 '+host+':18993')
  child_env=engine_environment(api_key,c['env'])
  return subprocess.call([PY,'-B','-X','utf8','-u','-m','serve.server','--engine','strata','--config',path,'--host',host,'--port','18993','--offline','--parallel','1'],cwd=FRONT,env=child_env)
+
+def tune(key,ctx):
+ try:
+  sys.path[:0]=[str(ROOT),str(ROOT/'tools/hip')]
+  import win_local_tune
+  log(win_local_tune.run(sys.modules[__name__],key,int(ctx)))
+  return 0
+ except (ImportError,OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
+  log('校准未完成：'+str(exc))
+  return 1
+
 if __name__=='__main__':
  if sys.argv[1]=='add':add(*sys.argv[2:])
+ elif sys.argv[1]=='add-tune':sys.exit(tune(add(*sys.argv[2:4]),sys.argv[4]))
+ elif sys.argv[1]=='tune':sys.exit(tune(*sys.argv[2:]))
  elif sys.argv[1]=='serve':sys.exit(serve(*sys.argv[2:]))
  elif sys.argv[1]=='inspect':log(inspect(*sys.argv[2:]))
  elif sys.argv[1]=='profile':
   ctx=int(sys.argv[3]) if len(sys.argv)>3 else 106496;spec=int(sys.argv[4]) if len(sys.argv)>4 else 4
   c=config(sys.argv[2],ctx,spec,local_launch=True);prefill=c['args'][c['args'].index('--prefill')+1]
   pcie=c['args'][c['args'].index('--pcie-mode')+1] if '--pcie-mode' in c['args'] else 'auto'
-  log(json.dumps({'pcie_mode':pcie,'model':c['model_name'],'profile':c['profile'],'ctx':ctx,'spec':spec,'prefill':int(prefill),'reason':c['profile_reason'],'device':c['device'],'exe':c['exe']},ensure_ascii=False,indent=2))
+  log(json.dumps({'pcie_mode':pcie,'expert_cache':c['args'][c['args'].index('--expert-cache')+1],'model':c['model_name'],'profile':c['profile'],'ctx':ctx,'spec':spec,'prefill':int(prefill),'reason':c['profile_reason'],'device':c['device'],'exe':c['exe']},ensure_ascii=False,indent=2))

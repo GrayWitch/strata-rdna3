@@ -112,6 +112,7 @@ def strata_pids():
     if os.name != "nt":
         raise RuntimeError("此工具只支持 Windows；无法安全检查 strata.exe 进程。")
     result = subprocess.run(["tasklist.exe", "/FO", "CSV", "/NH"], capture_output=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                             text=True, errors="replace", check=True)
     return {int(row[1].strip()) for row in csv.reader(result.stdout.splitlines())
             if len(row) > 1 and row[0].strip().casefold() == "strata.exe" and row[1].strip().isdigit()}

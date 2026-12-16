@@ -1,0 +1,85 @@
+{
+  "per_arm_means": {
+    "A": {
+      "1": {
+        "cache_n_mean": 0.0,
+        "elapsed_s_mean": 10.561939899993982,
+        "prompt_n_mean": 30099.0,
+        "ttft_s_mean": 9.619066466654962
+      },
+      "2": {
+        "cache_n_mean": 16384.0,
+        "elapsed_s_mean": 5.1852075333202565,
+        "prompt_n_mean": 13719.0,
+        "ttft_s_mean": 4.388686066658313
+      }
+    },
+    "B": {
+      "1": {
+        "cache_n_mean": 0.0,
+        "elapsed_s_mean": 10.558464400004596,
+        "prompt_n_mean": 30099.0,
+        "ttft_s_mean": 9.61704426666256
+      },
+      "2": {
+        "cache_n_mean": 28672.0,
+        "elapsed_s_mean": 1.387981299990012,
+        "prompt_n_mean": 1431.0,
+        "ttft_s_mean": 0.6063310999985939
+      }
+    }
+  },
+  "round_2nd_request_comparison": [
+    {
+      "A": {
+        "cache_n": 16384,
+        "elapsed_s": 5.1667960999766365,
+        "prompt_n": 13719,
+        "ttft_s": 4.384933399996953
+      },
+      "B": {
+        "cache_n": 28672,
+        "elapsed_s": 1.3818958000047132,
+        "prompt_n": 1431,
+        "ttft_s": 0.6022539999976289
+      },
+      "output_1_identical": true,
+      "output_2_identical": true,
+      "round": 1
+    },
+    {
+      "A": {
+        "cache_n": 16384,
+        "elapsed_s": 5.16370740000275,
+        "prompt_n": 13719,
+        "ttft_s": 4.381034799996996
+      },
+      "B": {
+        "cache_n": 28672,
+        "elapsed_s": 1.3897927999787498,
+        "prompt_n": 1431,
+        "ttft_s": 0.6067060999921523
+      },
+      "output_1_identical": true,
+      "output_2_identical": true,
+      "round": 2
+    },
+    {
+      "A": {
+        "cache_n": 16384,
+        "elapsed_s": 5.225119099981384,
+        "prompt_n": 13719,
+        "ttft_s": 4.400089999980992
+      },
+      "B": {
+        "cache_n": 28672,
+        "elapsed_s": 1.392255299986573,
+        "prompt_n": 1431,
+        "ttft_s": 0.6100332000060007
+      },
+      "output_1_identical": true,
+      "output_2_identical": true,
+      "round": 3
+    }
+  ]
+}

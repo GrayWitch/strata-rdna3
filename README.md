@@ -4,6 +4,10 @@
 
 [RDNA3 原作者说明（英文）](README.nicejunjie.md) · [Strata 中文说明](README.zh-CN.md) · [Windows 部署示例](tools/hip/windows_local/README.md) · [三轮实测明细](benchmarks/rx7900xt-20261215/README.md) · [许可证](LICENSE)
 
+## Windows 本地管理器
+
+日常只需打开 `Strata.exe`，在左侧模型库选择模型、右侧选择上下文。新增可选的**本机三轮校准**：导入后自动测，或在「高级设置」中对已有模型单独测。对比专家传输、实际缓存容量、长文分块和组合方案；启动时核验硬件、配置、可用资源和对照结果，不重复跑分。查看[界面与使用说明](tools/hip/windows_local/README.md)和[本机三轮报告](benchmarks/rx7900xt-20261216/local-tuning.md)。
+
 ## 测试模型与来源
 
 | 模型 | 实测量化版本 | Hugging Face 仓库 |

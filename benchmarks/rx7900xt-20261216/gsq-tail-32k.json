@@ -1,0 +1,85 @@
+{
+  "per_arm_means": {
+    "A": {
+      "1": {
+        "cache_n_mean": 0.0,
+        "elapsed_s_mean": 9.536659099995935,
+        "prompt_n_mean": 30099.0,
+        "ttft_s_mean": 8.819324866664829
+      },
+      "2": {
+        "cache_n_mean": 16384.0,
+        "elapsed_s_mean": 5.125184666656423,
+        "prompt_n_mean": 13719.0,
+        "ttft_s_mean": 4.036462066656289
+      }
+    },
+    "B": {
+      "1": {
+        "cache_n_mean": 0.0,
+        "elapsed_s_mean": 9.544054633345999,
+        "prompt_n_mean": 30099.0,
+        "ttft_s_mean": 8.827173466677777
+      },
+      "2": {
+        "cache_n_mean": 28672.0,
+        "elapsed_s_mean": 1.6441287666675635,
+        "prompt_n_mean": 1431.0,
+        "ttft_s_mean": 0.5565663000064281
+      }
+    }
+  },
+  "round_2nd_request_comparison": [
+    {
+      "A": {
+        "cache_n": 16384,
+        "elapsed_s": 5.132679599977564,
+        "prompt_n": 13719,
+        "ttft_s": 4.043264999985695
+      },
+      "B": {
+        "cache_n": 28672,
+        "elapsed_s": 1.6380678999994416,
+        "prompt_n": 1431,
+        "ttft_s": 0.5542204000230413
+      },
+      "output_1_identical": true,
+      "output_2_identical": true,
+      "round": 1
+    },
+    {
+      "A": {
+        "cache_n": 16384,
+        "elapsed_s": 5.127332300005946,
+        "prompt_n": 13719,
+        "ttft_s": 4.039415599982021
+      },
+      "B": {
+        "cache_n": 28672,
+        "elapsed_s": 1.6442258000024594,
+        "prompt_n": 1431,
+        "ttft_s": 0.5565520999953151
+      },
+      "output_1_identical": true,
+      "output_2_identical": true,
+      "round": 2
+    },
+    {
+      "A": {
+        "cache_n": 16384,
+        "elapsed_s": 5.11554209998576,
+        "prompt_n": 13719,
+        "ttft_s": 4.026705600001151
+      },
+      "B": {
+        "cache_n": 28672,
+        "elapsed_s": 1.6500926000007894,
+        "prompt_n": 1431,
+        "ttft_s": 0.558926400000928
+      },
+      "output_1_identical": true,
+      "output_2_identical": true,
+      "round": 3
+    }
+  ]
+}
