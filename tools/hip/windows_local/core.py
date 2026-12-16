@@ -44,16 +44,39 @@ def add(main,ple):
   if temp.exists() and temp.resolve().parent==MODELS.resolve() and temp.name.startswith('.import-'):shutil.rmtree(temp)
  log('导入完成：'+name)
 
-def config(key,ctx=106496,spec=4,effort='xhigh'):
+def fast_memory_available():
+ try:
+  if os.name!='nt':return False
+  import ctypes
+  class MEMORYSTATUSEX(ctypes.Structure):
+   _fields_=[('dwLength',ctypes.c_ulong),('dwMemoryLoad',ctypes.c_ulong),
+             ('ullTotalPhys',ctypes.c_ulonglong),('ullAvailPhys',ctypes.c_ulonglong),
+             ('ullTotalPageFile',ctypes.c_ulonglong),('ullAvailPageFile',ctypes.c_ulonglong),
+             ('ullTotalVirtual',ctypes.c_ulonglong),('ullAvailVirtual',ctypes.c_ulonglong),
+             ('ullAvailExtendedVirtual',ctypes.c_ulonglong)]
+  m=MEMORYSTATUSEX();m.dwLength=ctypes.sizeof(m)
+  return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))) and m.ullAvailPhys>=22*2**30 and m.ullAvailPageFile>=int(29.5*2**30)
+ except (OSError,AttributeError,ImportError,ValueError):return False
+
+def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False):
  saved_path=sys.path[:]
  _pcie_apply=None
+ _local_auto=None
+ if local_launch and 'STRATA_LOCAL_AUTO_PCIE' not in os.environ:
+  try:
+   with (ROOT/'state'/'auto-pcie.txt').open('rb') as f:_raw=f.read(64)
+   if len(_raw)<64:
+    _local_auto=_raw.decode('ascii').strip().lower()
+    if _local_auto not in ('on','prefer-8192'):_local_auto=None
+  except (OSError,UnicodeError):pass
+ _auto_pcie=os.environ.get('STRATA_LOCAL_AUTO_PCIE')=='1' or _local_auto is not None
  try:
   sys.path.insert(0,str(FRONT))
   from tools.gguf_reader import GGUFFile
   sys.path.insert(0,str(ROOT))
   from model_profiles import select_profile
   from hip_device import probe_device
-  if os.environ.get('STRATA_LOCAL_AUTO_PCIE')=='1' and os.environ.get('STRATA_LOCAL_XL_PCIE_KERNEL')!='1':
+  if _auto_pcie and os.environ.get('STRATA_LOCAL_XL_PCIE_KERNEL')!='1':
    try:
     import importlib.util
     _pcie_spec=importlib.util.spec_from_file_location('pcie_policy',ROOT/'pcie_policy.py')
@@ -90,16 +113,20 @@ def config(key,ctx=106496,spec=4,effort='xhigh'):
   else:
    prefill=4096
    reason+='；已按显式环境变量启用 4096 prefill（PLE=Q8_0，ctx=%s，spec=4）'%int(ctx)
- if os.environ.get('STRATA_LOCAL_XL_PREFILL_8192')=='1':
+ explicit_xl=os.environ.get('STRATA_LOCAL_XL_PREFILL_8192')=='1'
+ prefer_xl=local_launch and _local_auto=='prefer-8192' and 'STRATA_LOCAL_XL_PREFILL_8192' not in os.environ and _pcie_apply is not None
+ candidate_xl=False
+ if explicit_xl or prefer_xl:
   rejected=[]
   if not selected or selected.get('id')!='xl':rejected.append('需要已验证的 xl profile')
   if not selected or selected.get('ple_type')!='IQ4_NL':rejected.append('PLE 类型必须为 IQ4_NL')
   if int(ctx)!=262144:rejected.append('ctx 必须为 262144')
   if int(spec)!=4:rejected.append('spec 必须为 4')
-  if rejected:reason+='；XL 8192 prefill 请求未启用：'+'；'.join(rejected)
-  else:
+  if rejected and explicit_xl:reason+='；XL 8192 prefill 请求未启用：'+'；'.join(rejected)
+  elif not rejected and explicit_xl:
    prefill=8192
    reason+='；已按显式环境变量为 XL 启用 8192 prefill（PLE=IQ4_NL，ctx=262144，spec=4）'
+  elif not rejected and effort=='xhigh':candidate_xl=True
  cache=selected['cache'] if selected else 'auto'
  args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(int(spec)),'--spec-min-p','0.5','--mtp-q4','proj']
  if selected:args+=['--suffix-draft','0'];exe=ROOT/selected['exe'];cwd=exe.parent;env=dict(selected.get('env',{}))
@@ -115,6 +142,18 @@ def config(key,ctx=106496,spec=4,effort='xhigh'):
  cache_root=ROOT/('cache'+cache_suffix)
  pin_root=ROOT/('pins'+cache_suffix)
  cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ if candidate_xl and _pcie_apply:
+  candidate=dict(cfg);candidate['args']=list(args);candidate['args'][candidate['args'].index('--prefill')+1]='8192'
+  candidate['cache_dir']=str(ROOT/'cache-pf8192'/key);candidate['pin_dir']=str(ROOT/'pins-pf8192'/key)
+  candidate['profile_reason']=reason+'；自动 XL 8192 候选'
+  hit=_pcie_apply(ROOT,candidate)
+  if hit['args'][-2:]==['--pcie-mode','kernel']:
+   if fast_memory_available():
+    hit['profile_reason']+='；自动选择 XL 8192 prefill（PCIe kernel 命中，内存余量通过）'
+    return hit
+   reason+='；XL 8192 自动候选命中 PCIe kernel，但可用物理内存或提交空间不足，回退到 2048 prefill'
+  else:reason+='；XL 8192 自动候选没有命中 PCIe kernel 记录，回退到 2048 prefill'
+  cfg['profile_reason']=reason
  return _pcie_apply(ROOT,cfg) if _pcie_apply else cfg
 
 def read_api_key():
@@ -140,7 +179,7 @@ def engine_environment(api_key,profile_env):
  return child_env
 
 def serve(key,*options):
- c=config(key,*options)
+ c=config(key,*options,local_launch=True)
  device=c.get('device') or {}
  log('设备：'+str(device.get('name','未知'))+'；显存：'+str(device.get('gpu_mib','未知'))+' MiB；硬件诊断：'+str(device.get('reason','无探测结果')))
  log('Profile: '+str(c['profile'] or 'generic')+' — '+str(c['profile_reason']))
@@ -161,6 +200,6 @@ if __name__=='__main__':
  elif sys.argv[1]=='inspect':log(inspect(*sys.argv[2:]))
  elif sys.argv[1]=='profile':
   ctx=int(sys.argv[3]) if len(sys.argv)>3 else 106496;spec=int(sys.argv[4]) if len(sys.argv)>4 else 4
-  c=config(sys.argv[2],ctx,spec);prefill=c['args'][c['args'].index('--prefill')+1]
+  c=config(sys.argv[2],ctx,spec,local_launch=True);prefill=c['args'][c['args'].index('--prefill')+1]
   pcie=c['args'][c['args'].index('--pcie-mode')+1] if '--pcie-mode' in c['args'] else 'auto'
   log(json.dumps({'pcie_mode':pcie,'model':c['model_name'],'profile':c['profile'],'ctx':ctx,'spec':spec,'prefill':int(prefill),'reason':c['profile_reason'],'device':c['device'],'exe':c['exe']},ensure_ascii=False,indent=2))

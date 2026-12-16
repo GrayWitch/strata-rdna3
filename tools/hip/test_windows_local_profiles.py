@@ -327,24 +327,44 @@ class WindowsLocalProfileTests(unittest.TestCase):
 
     def model_config(self, profile_id, *, legacy=False, ple_type=None, ctx=106496,
                      spec=4, enable_prefill_4096=False, enable_xl_prefill_8192=False,
-                     xl_pcie_kernel="0", auto_pcie=False, pcie_policy=True, ud4_engine=False):
+                     xl_pcie_kernel="0", auto_pcie=None, pcie_policy=True, ud4_engine=False,
+                     local_launch=False, auto_pcie_file=None, pcie_kernel_candidate=False,
+                     fast_memory=True, effort="xhigh", xl_prefill_setting=None):
         switch_value = "1" if enable_prefill_4096 else "0"
         xl_switch_value = "1" if enable_xl_prefill_8192 else "0"
         switches = {"STRATA_LOCAL_IQ3_PREFILL_4096": switch_value,
                     "STRATA_LOCAL_XL_PREFILL_8192": xl_switch_value,
-                    "STRATA_LOCAL_XL_PCIE_KERNEL": xl_pcie_kernel,
-                    "STRATA_LOCAL_AUTO_PCIE": "1" if auto_pcie else "0"}
+                    "STRATA_LOCAL_XL_PCIE_KERNEL": xl_pcie_kernel}
+        if local_launch and not enable_xl_prefill_8192:
+            if xl_prefill_setting is None:
+                switches.pop("STRATA_LOCAL_XL_PREFILL_8192")
+            else:
+                switches["STRATA_LOCAL_XL_PREFILL_8192"] = xl_prefill_setting
+        if auto_pcie is not None:
+            switches["STRATA_LOCAL_AUTO_PCIE"] = "1" if auto_pcie is True else str(auto_pcie)
         with patch.dict(os.environ, switches):
             core = self.load_core()
         self.loaded_core = core
         policy = core.ROOT / "pcie_policy.py"
         if pcie_policy:
-            policy.write_text("def apply(root, config):\n    config['pcie_policy_called'] = True\n    return config\n",
-                              encoding="utf-8")
+            policy.write_text(
+                "def apply(root, config):\n"
+                "    hit = dict(config, pcie_policy_called=True)\n"
+                "    args = config['args']\n"
+                f"    if {pcie_kernel_candidate!r} and args[args.index('--prefill')+1] == '8192':\n"
+                "        hit['args'] = args + ['--pcie-mode', 'kernel']\n"
+                "    return hit\n", encoding="utf-8")
         elif policy.exists():
             policy.unlink()
         data = core.FRONT / "data"
         data.mkdir(parents=True, exist_ok=True)
+        state = core.ROOT / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        setting_path = state / "auto-pcie.txt"
+        if auto_pcie_file is not None:
+            setting_path.write_text(auto_pcie_file, encoding="utf-8")
+        elif setting_path.exists():
+            setting_path.unlink()
         (data / "qwen4-prior-profile.bin").touch()
         (data / "draft_vocab.bin").touch()
         (core.ROOT / "bin").mkdir(exist_ok=True)
@@ -374,7 +394,59 @@ class WindowsLocalProfileTests(unittest.TestCase):
         with (patch.dict(os.environ, switches),
               patch.dict(sys.modules, hip_device=device, model_profiles=profiles),
               compact_fixture_sizes(native, ple, mtp)):
-            return core.config(key, ctx=ctx, spec=spec)
+            if auto_pcie is None:
+                os.environ.pop("STRATA_LOCAL_AUTO_PCIE", None)
+            if local_launch and not enable_xl_prefill_8192 and xl_prefill_setting is None:
+                os.environ.pop("STRATA_LOCAL_XL_PREFILL_8192", None)
+            with patch.object(core, "fast_memory_available", Mock(return_value=fast_memory),
+                              create=True):
+                return core.config(key, ctx=ctx, spec=spec, effort=effort,
+                                   local_launch=local_launch)
+
+    def test_local_launch_auto_pcie_setting_file_and_environment_precedence(self):
+        default = self.model_config("gsq", local_launch=True)
+        self.assertNotIn("pcie_policy_called", default)
+        unset = self.model_config("gsq", local_launch=True, auto_pcie_file="on")
+        self.assertTrue(unset["pcie_policy_called"])
+        explicit_off = self.model_config("gsq", local_launch=True, auto_pcie="0",
+                                         auto_pcie_file="on")
+        self.assertNotIn("pcie_policy_called", explicit_off)
+        non_local = self.model_config("gsq", auto_pcie_file="on")
+        self.assertNotIn("pcie_policy_called", non_local)
+
+    def test_local_launch_prefer_8192_requires_policy_candidate_and_fast_memory(self):
+        eligible = self.model_config("xl", ctx=262144, ud4_engine=True, local_launch=True,
+                                     auto_pcie_file="prefer-8192", pcie_kernel_candidate=True)
+        self.assertEqual(self.prefill(eligible), "8192")
+        self.assertIn("--pcie-mode", eligible["args"])
+        for changes in ({"pcie_kernel_candidate": False},
+                        {"pcie_kernel_candidate": True, "fast_memory": False},
+                        {"pcie_policy": False}):
+            with self.subTest(changes=changes):
+                fallback = self.model_config("xl", ctx=262144, ud4_engine=True,
+                                             local_launch=True, auto_pcie_file="prefer-8192",
+                                             **changes)
+                self.assertEqual(self.prefill(fallback), "2048")
+                self.assertNotIn("--pcie-mode", fallback["args"])
+        explicit_zero = self.model_config("xl", ctx=262144, ud4_engine=True,
+                                          local_launch=True, auto_pcie_file="prefer-8192",
+                                          xl_prefill_setting="0", pcie_kernel_candidate=True)
+        self.assertEqual(self.prefill(explicit_zero), "2048")
+        non_xhigh = self.model_config("xl", ctx=262144, ud4_engine=True,
+                                      local_launch=True, auto_pcie_file="prefer-8192",
+                                      pcie_kernel_candidate=True, effort="high")
+        self.assertEqual(self.prefill(non_xhigh), "2048")
+        bad_setting = self.model_config("xl", ctx=262144, ud4_engine=True,
+                                        local_launch=True, auto_pcie_file="maybe",
+                                        pcie_kernel_candidate=True)
+        self.assertEqual(self.prefill(bad_setting), "2048")
+
+    def test_local_launch_auto_pcie_does_not_change_gsq_or_swift_prefill(self):
+        for profile_id in ("gsq", "swift"):
+            with self.subTest(profile=profile_id):
+                config = self.model_config(profile_id, local_launch=True,
+                                           auto_pcie_file="prefer-8192")
+                self.assertEqual(self.prefill(config), "2048")
 
     def test_auto_pcie_is_opt_in_and_applies_fixture_policy(self):
         default = self.model_config("gsq")
