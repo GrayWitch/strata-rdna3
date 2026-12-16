@@ -4,7 +4,7 @@ ROOT=Path(__file__).resolve().parent
 MODELS=ROOT/'models'; FRONT=ROOT/'frontend'; ROC=ROOT/'runtime/rocm'; PY=ROOT/'runtime/python/python.exe'
 BASE='http://127.0.0.1:18993'
 ENV=dict(os.environ,PATH=os.pathsep.join(map(str,[ROOT/'bin',ROC/'bin',ROC/'lib',PY.parent,Path(os.environ['SystemRoot'])/'System32',os.environ['SystemRoot']])),STRATA_GGUF_PY=str(ROOT/'gguf-py'),STRATA_DATA_DIR=str(ROOT/'state'),STRATA_ARENA_PIN_GIB='8',HIP_PATH=str(ROC),ROCM_PATH=str(ROC),PYTHONUTF8='1')
-for key in ['PYTHONPATH','PYTHONHOME','HIPBLASLT_TENSILE_LIBPATH','ROCBLAS_TENSILE_LIBPATH','STRATA_COMPONENTS_DIR','STRATA_INSTALL_DIR']: ENV.pop(key,None)
+for key in ['PYTHONPATH','PYTHONHOME','HIPBLASLT_TENSILE_LIBPATH','ROCBLAS_TENSILE_LIBPATH','STRATA_COMPONENTS_DIR','STRATA_INSTALL_DIR','STRATA_LOCAL_XL_PCIE_KERNEL']: ENV.pop(key,None)
 for d in [MODELS,ROOT/'logs',ROOT/'state']:d.mkdir(exist_ok=True)
 def log(s):print(s,flush=True)
 def inspect(main,ple):
@@ -98,6 +98,10 @@ def config(key,ctx=106496,spec=4,effort='xhigh'):
   if not p.exists():raise FileNotFoundError(str(p))
  env['STRATA_ARENA_PIN_GIB']='8'
  cache_suffix=f'-pf{prefill}' if prefill!=2048 else ''
+ if prefill==8192 and os.environ.get('STRATA_LOCAL_XL_PCIE_KERNEL')=='1':
+  args+=['--pcie-mode','kernel']
+  cache_suffix+='-kernel'
+  reason+='；已按显式环境变量为 XL 8192 prefill 启用专家加速（--pcie-mode kernel）'
  cache_root=ROOT/('cache'+cache_suffix)
  pin_root=ROOT/('pins'+cache_suffix)
  return dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
@@ -120,6 +124,7 @@ def engine_environment(api_key,profile_env):
  child_env.update(profile_env)
  child_env.pop('STRATA_LOCAL_IQ3_PREFILL_4096',None)
  child_env.pop('STRATA_LOCAL_XL_PREFILL_8192',None)
+ child_env.pop('STRATA_LOCAL_XL_PCIE_KERNEL',None)
  return child_env
 
 def serve(key,*options):

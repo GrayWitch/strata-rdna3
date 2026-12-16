@@ -327,11 +327,12 @@ class WindowsLocalProfileTests(unittest.TestCase):
 
     def model_config(self, profile_id, *, legacy=False, ple_type=None, ctx=106496,
                      spec=4, enable_prefill_4096=False, enable_xl_prefill_8192=False,
-                     ud4_engine=False):
+                     xl_pcie_kernel="0", ud4_engine=False):
         switch_value = "1" if enable_prefill_4096 else "0"
         xl_switch_value = "1" if enable_xl_prefill_8192 else "0"
         switches = {"STRATA_LOCAL_IQ3_PREFILL_4096": switch_value,
-                    "STRATA_LOCAL_XL_PREFILL_8192": xl_switch_value}
+                    "STRATA_LOCAL_XL_PREFILL_8192": xl_switch_value,
+                    "STRATA_LOCAL_XL_PCIE_KERNEL": xl_pcie_kernel}
         with patch.dict(os.environ, switches):
             core = self.load_core()
         self.loaded_core = core
@@ -442,6 +443,70 @@ class WindowsLocalProfileTests(unittest.TestCase):
         child_env = self.loaded_core.engine_environment("test-key", config["env"])
         self.assertNotIn("STRATA_LOCAL_XL_PREFILL_8192", child_env)
         self.assertNotIn("STRATA_LOCAL_IQ3_PREFILL_4096", child_env)
+
+    def test_xl_kernel_only_changes_mode_reason_and_storage(self):
+        options = dict(ctx=262144, enable_xl_prefill_8192=True, ud4_engine=True)
+        fast = self.model_config("xl", **options)
+        self.assertNotIn("--pcie-mode", fast["args"])
+        kernel = self.model_config("xl", xl_pcie_kernel="1", **options)
+        self.assertEqual(self.prefill(kernel), "8192")
+        self.assertIn("--pcie-mode kernel", kernel["profile_reason"])
+        self.assertTrue(kernel["profile_reason"].startswith(fast["profile_reason"]))
+        key = "renamed-catalog-entry"
+        self.assertEqual(kernel, dict(fast, args=fast["args"] + ["--pcie-mode", "kernel"],
+                                      cache_dir=str(self.root / "cache-pf8192-kernel" / key),
+                                      pin_dir=str(self.root / "pins-pf8192-kernel" / key),
+                                      profile_reason=kernel["profile_reason"]))
+
+    def test_xl_kernel_requires_exact_one_and_approved_prefill(self):
+        options = dict(ctx=262144, enable_xl_prefill_8192=True, ud4_engine=True)
+        fast = self.model_config("xl", **options)
+        for value in ("", "01", "true", "1 ", " 1"):
+            with self.subTest(value=value):
+                self.assertEqual(self.model_config("xl", xl_pcie_kernel=value, **options), fast)
+        for profile, changes in (("xl", dict(enable_xl_prefill_8192=False)),
+                                 ("xl", dict(ctx=131072)), ("xl", dict(spec=3)),
+                                 ("xl", dict(ple_type="Q8_0")), ("iq4", {}),
+                                 ("gsq", {}), ("swift", {})):
+            with self.subTest(profile=profile, changes=changes):
+                opts = {**options, **changes}
+                baseline = self.model_config(profile, **opts)
+                self.assertEqual(self.prefill(baseline), "2048")
+                self.assertNotIn("--pcie-mode", baseline["args"])
+                self.assertEqual(self.model_config(profile, xl_pcie_kernel="1", **opts), baseline)
+
+    def test_xl_kernel_does_not_bypass_missing_ud4_engine(self):
+        config = self.model_config("xl", ctx=262144, enable_xl_prefill_8192=True, xl_pcie_kernel="1")
+        self.assertIsNone(config["profile"])
+        self.assertEqual(self.prefill(config), "2048")
+        self.assertNotIn("--pcie-mode", config["args"])
+
+    def test_xl_kernel_combined_with_iq3_switch_and_child_cleanup(self):
+        switch = "STRATA_LOCAL_XL_PCIE_KERNEL"
+        for profile in ("xl", "gsq", "swift"):
+            with self.subTest(profile=profile):
+                options = dict(ctx=262144, enable_prefill_4096=True, enable_xl_prefill_8192=True,
+                               ud4_engine=True)
+                baseline = self.model_config(profile, **options)
+                config = self.model_config(profile, xl_pcie_kernel="1", **options)
+                if profile == "xl":
+                    self.assertEqual(self.prefill(config), "8192")
+                    self.assertEqual(config["args"], baseline["args"] + ["--pcie-mode", "kernel"])
+                else:
+                    self.assertEqual(self.prefill(config), "4096")
+                    self.assertEqual(config, baseline)
+                self.assertNotIn(switch, config["env"])
+                self.assertNotIn(switch, self.loaded_core.ENV)
+                child = self.loaded_core.engine_environment("test-key", {**config["env"], switch: "1"})
+                for name in (switch, "STRATA_LOCAL_XL_PREFILL_8192", "STRATA_LOCAL_IQ3_PREFILL_4096"):
+                    self.assertNotIn(name, child)
+
+    def test_xl_kernel_launcher_only_adds_local_switch(self):
+        fast = (WINDOWS_LOCAL / "启动-Q4_K_XL-256K-快速预填充.cmd").read_text(encoding="ascii")
+        kernel = (WINDOWS_LOCAL / "启动-Q4_K_XL-256K-快速预填充-专家加速.cmd").read_text(encoding="ascii")
+        prefill = 'set "STRATA_LOCAL_XL_PREFILL_8192=1"'
+        self.assertLess(fast.index("setlocal"), fast.index(prefill))
+        self.assertEqual(kernel, fast.replace(prefill, prefill + '\nset "STRATA_LOCAL_XL_PCIE_KERNEL=1"'))
 
     def test_xl_switch_rejects_wrong_profile_ple_context_or_spec(self):
         cases = (
