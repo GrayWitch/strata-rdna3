@@ -7,7 +7,7 @@
 请自行准备与当前 Strata 版本匹配的部署根目录及以下内容：
 
 - `runtime/python`：包含 `python.exe`、Tk/Tcl 和带 `ImageTk` 的 Pillow。
-- `runtime/rocm`、`bin`：HIP/ROCm 运行库与 Strata 执行文件；示例支持通用 `bin/strata.exe` 和 `bin/ud4/strata.exe` 引擎布局。
+- `runtime/rocm`、`bin`：HIP/ROCm 运行库与 Strata 执行文件；示例支持通用 `bin/strata.exe`、`bin/ud4/strata.exe` 和 `bin/kquants/strata.exe` 引擎布局。
 - `frontend`：服务端代码、GGUF 转换工具、分词器及 Qwen4 配套数据。
 - `gguf-py`、模型文件和相应模型目录；导入脚本按双分片 Qwen4-35B-A3B 模型设计。
 
@@ -79,16 +79,19 @@ python tools/hip/audit_mtp_runtime.py D:\Strata\models\GSQ\mtp-q4-from-gsq D:\Te
 
 ## 配置如何选择
 
-适用于本分支的 Windows HIP 部署入口，不改变其他启动器或裸 `strata.exe` 的默认行为。只对 HIP 报告单张 RX 7900 XT、总显存 19000–21504 MiB 的环境应用这四套实测参数。启动器核对主干、注意力布局、40 层专家类型和偏移、PLE 与 MTP 索引，不按名称猜测。
+适用于本分支的 Windows HIP 部署入口，不改变其他启动器或裸 `strata.exe` 的默认行为。只对 HIP 报告单张 RX 7900 XT、总显存 19000–21504 MiB 的环境应用下表的实测参数。启动器核对主干、注意力布局、40 层专家类型和偏移、PLE 与 MTP 索引，不按名称猜测。
 
 | 配置 ID | 匹配的专家布局示例 | PLE | 引擎 | 专家缓存请求值 |
 |---|---|---|---|---:|
 | `gsq` | GSQ IQ3_XXS | Q8_0 或 BF16 | `bin/strata.exe` | 10240 |
+| `gsq_k` | GSQ Q4_K_S | Q8_0 | `bin/kquants/strata.exe` | `auto` |
 | `swift` | Swift IQ3_S | Q8_0 或 BF16 | `bin/strata.exe` | 9213 |
 | `iq4` | UD-IQ4_XS | IQ4_NL | `bin/ud4/strata.exe` | 7000 |
 | `xl` | UD-Q4_K_XL | IQ4_NL | `bin/ud4/strata.exe` | 4800 |
 
-无法确认设备、结构不匹配或缺少 UD4 引擎时，使用通用引擎与 `auto` 缓存，不注入这些专属开关。缺失必要文件或通用引擎本身不支持的模型仍可能无法加载。缓存请求值不是实际驻留数；没有为其他 GPU 推算同样的性能。
+GSQ Q4_K_S 含有混合 Q2_K / Q3_K 专家。用本分支包含相应 GPU 内核的新版 `strata.exe` 和配套 `strata-device.exe` 放入 `bin/kquants/`，在管理器中选模型即可。旧版引擎不支持其中的专家类型，仅改名或替换配置文件不能解决。这里的 Q4_K_S 是模型权重量化，KV 缓存仍默认使用 INT8。
+
+无法确认设备、结构不匹配或缺少专用引擎时，使用通用引擎与 `auto` 缓存，不注入这些专属开关。缺失必要文件或通用引擎本身不支持的模型仍可能无法加载。缓存请求值不是实际驻留数；没有为其他 GPU 推算同样的性能。
 
 ## 可选：加快 GSQ / Swift 的长文读取
 

@@ -10,6 +10,11 @@ from pathlib import Path
 # These signatures and launch settings are copied from the four measured entries in
 # core.py. The signature covers the 40 (layer, gate/up type, down type) index rows.
 _PROFILES = (
+    # Exact validated 40-layer sequence from the mixed Q2_K/Q3_K, Q4_K,
+    # IQ4_XS pack. Keep this exact signature so other profiles sharing some
+    # of the supported type pairs cannot be selected accidentally.
+    ("b0202d51f0132b0d2e1f67508127c7b617622d8e6a4e1a4bb9de91033601df81",
+     "gsq_k", "auto", "bin/kquants/strata.exe", {}, {"Q8_0"}),
     ("a6689fbeb610b0485a81e2ba9deca96cb0368af702270d568018255da3afbe96",
      "gsq", "10240", "bin/strata.exe",
      {"STRATA_GFX1100_IQ_AUTO": "1", "STRATA_GFX1100_KV_FAST": "1",

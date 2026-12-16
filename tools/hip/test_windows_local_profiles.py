@@ -41,6 +41,13 @@ TYPE_ROWS = {
     ],
     "iq4": [(23, 12)] * 40,
     "xl": [(12, 13)] * 16 + [(12, 14)] * 8 + [(13, 14)] * 16,
+    "gsq_k": [
+        (10, 23), (11, 23), (11, 23), (23, 23), (23, 23), (23, 23), (23, 23), (23, 12),
+        (23, 23), (23, 12), (12, 12), (23, 23), (11, 23), (11, 12), (23, 23), (23, 23),
+        (23, 12), (23, 23), (23, 23), (23, 23), (12, 12), (23, 23), (23, 12), (23, 12),
+        (23, 23), (23, 12), (23, 23), (23, 12), (23, 23), (23, 12), (23, 23), (23, 23),
+        (23, 23), (23, 23), (23, 12), (23, 23), (23, 23), (23, 12), (23, 23), (12, 23),
+    ],
 }
 
 PROFILE_TYPES = {
@@ -48,6 +55,7 @@ PROFILE_TYPES = {
     "swift": {"id": "swift", "cache": "9213", "ple": ("Q8_0", "BF16")},
     "iq4": {"id": "iq4", "cache": "7000", "ple": ("IQ4_NL",)},
     "xl": {"id": "xl", "cache": "4800", "ple": ("IQ4_NL",)},
+    "gsq_k": {"id": "gsq_k", "cache": "auto", "ple": ("Q8_0",)},
 }
 PLE_TYPE_IDS = {"Q8_0": 8, "BF16": 30, "IQ4_NL": 20}
 EXPERTS = ("ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight")
@@ -218,13 +226,35 @@ class WindowsLocalProfileTests(unittest.TestCase):
         self.assertEqual(result["ple_type"], ple_type)
         self.assertEqual(result["cache"], PROFILE_TYPES[profile_id]["cache"])
         self.assertTrue(result["exe"].endswith("strata.exe"))
-        self.assertTrue(result["env"])
+        self.assertEqual(bool(result["env"]), profile_id != "gsq_k")
 
     def test_renamed_standard_model_paths_are_selected_from_structure(self):
         self.assert_profile("gsq", "Q8_0")
         self.assert_profile("swift", "Q8_0")
         self.assert_profile("iq4", "IQ4_NL")
         self.assert_profile("xl", "IQ4_NL")
+
+    def test_mixed_q2_q3_q4_ple_q8_selects_kquants_engine_by_exact_structure(self):
+        result, reason = self.select("gsq_k", "Q8_0")
+        self.assertIsNotNone(result, reason)
+        self.assertEqual(result, {"id": "gsq_k", "cache": "auto",
+                                  "exe": "bin/kquants/strata.exe", "env": {},
+                                  "ple_type": "Q8_0"})
+        self.assertIn("gsq_k", reason)
+
+    def test_mixed_quant_profile_rejects_near_match_and_wrong_ple(self):
+        pairs = list(TYPE_ROWS["gsq_k"])
+        pairs[0] = (10, 12)
+        TYPE_ROWS["gsq_k-near"] = pairs
+        PROFILE_TYPES["gsq_k-near"] = PROFILE_TYPES["gsq_k"]
+        try:
+            result, _ = self.select("gsq_k-near", "Q8_0")
+            self.assertIsNone(result)
+            result, _ = self.select("gsq_k", "BF16")
+            self.assertIsNone(result)
+        finally:
+            TYPE_ROWS.pop("gsq_k-near")
+            PROFILE_TYPES.pop("gsq_k-near")
 
     def test_legacy_gsq_structure_is_recognized_independent_of_directory_name(self):
         self.native = self.root / "GSQ" / "qwen4-gsq-trunk40.gguf"
@@ -369,6 +399,9 @@ class WindowsLocalProfileTests(unittest.TestCase):
         (data / "draft_vocab.bin").touch()
         (core.ROOT / "bin").mkdir(exist_ok=True)
         (core.ROOT / "bin/strata.exe").touch()
+        if profile_id == "gsq_k":
+            (core.ROOT / "bin/kquants").mkdir(parents=True, exist_ok=True)
+            (core.ROOT / "bin/kquants/strata.exe").touch()
 
         key = "old-gsq-folder" if legacy else "renamed-catalog-entry"
         folder = core.MODELS / key
@@ -474,6 +507,17 @@ class WindowsLocalProfileTests(unittest.TestCase):
                 config = self.model_config(profile_id, legacy=legacy)
                 self.assertEqual(config["profile"], profile_id, config["profile_reason"])
                 self.assertEqual(Path(config["exe"]), self.root / "bin/strata.exe")
+
+    def test_core_config_uses_selected_kquants_engine_with_default_cache_and_env(self):
+        config = self.model_config("gsq_k")
+        self.assertEqual(config["profile"], "gsq_k")
+        self.assertEqual(Path(config["exe"]), self.root / "bin/kquants/strata.exe")
+        self.assertEqual(config["args"][config["args"].index("--expert-cache") + 1], "auto")
+        self.assertFalse(set(config["env"]) & {
+            "STRATA_GFX1100_IQ_AUTO", "STRATA_GFX1100_KV_FAST",
+            "STRATA_GFX1100_PF_TILE", "STRATA_DF_PLE", "STRATA_ADAPT_OVERLAP",
+            "STRATA_GFX1100_UD4", "STRATA_Q4F_BLOCKS",
+        })
 
     @staticmethod
     def prefill(config):
