@@ -166,6 +166,9 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
    import tune_policy
    if fast_memory_available() and tune_policy.vram_available(cfg):
     tuned=tune_policy.apply(ROOT,cfg,ample=True)
+    if tuned is cfg and int(ctx) in (131072,262144):
+     import quality_policy
+     tuned=quality_policy.apply(ROOT,cfg)
     # Never stack a tail checkpoint on a separately measured parameter change.
     if tuned is cfg and int(ctx) in (32768,65536):
      import tail_policy
