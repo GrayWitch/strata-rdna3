@@ -7,11 +7,12 @@ from types import SimpleNamespace
 import win_pcie_tune as bench
 
 if (bench.HERE / "windows_local" / "tune_policy.py").is_file():
-    from windows_local import tail_policy
+    from windows_local import tail_policy, tune_review
     from windows_local import tune_policy as policy
 else:
     import tail_policy
     import tune_policy as policy
+    import tune_review
 
 CONTEXTS = (32768, 65536, 98304, 106496, 131072, 262144)
 ORDER = (
@@ -87,6 +88,15 @@ def run(core, key, ctx):
     reason = policy.record(core.ROOT, cfg, results)
     if not target.is_file():
         raise RuntimeError(reason)
+    # Archive promising non-equivalent runs for separate grading. They cannot
+    # supply launch arguments, replace a winner, or suppress the tail test.
+    try:
+        review = tune_review.write_review(core.ROOT, cfg, results)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
+        core.log(f"未能保存复评清单，不影响已完成的校准：{exc}")
+    else:
+        if review:
+            core.log(review)
     # Measure branches separately, only for the exact original profile. No extrapolation
     # from the synthetic cold-prefill workloads and no unmeasured combination of flags.
     if ctx in (32768, 65536) and policy.apply(core.ROOT, cfg, ample=True) is cfg:

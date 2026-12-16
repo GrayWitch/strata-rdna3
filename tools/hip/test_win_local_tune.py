@@ -28,6 +28,7 @@ class LocalTuningTests(unittest.TestCase):
         )
         self.path = self.mock(tune.policy, "path", return_value=Mock())
         self.record = self.mock(tune.policy, "record", return_value="success")
+        self.review = self.mock(tune.tune_review, "write_review", return_value="")
         self.apply = self.mock(tune.policy, "apply", return_value={"args": []})
         self.arm = self.mock(tune.bench, "_run_arm", side_effect=self.measure)
         self.same_slots = False
@@ -64,6 +65,21 @@ class LocalTuningTests(unittest.TestCase):
         self.assertNotIn("--pcie-mode", self.cfg["args"])
         self.assertEqual(results["cache"]["slots"], [5000] * 3)
         self.assertEqual(self.arm.call_args_list[4].args[3]["args"][-2:], ["--pcie-mode", "kernel"])
+
+    def test_review_is_independent_of_fast_path_and_tail_selection(self):
+        self.review.return_value = "需要复评"
+        self.assertEqual(tune.run(self.core, "new", 131072), "success")
+        self.review.assert_called_once_with(self.core.ROOT, self.cfg, self.record.call_args.args[2])
+        self.core.log.assert_any_call("需要复评")
+        self.apply.return_value = self.cfg
+        self.review.side_effect = OSError("no space")
+        with (
+            patch("win_tail_ab.measure", return_value=[]) as measure,
+            patch.object(tune.tail_policy, "record", return_value=True),
+        ):
+            self.assertIn("检查点", tune.run(self.core, "new", 32768))
+            measure.assert_called_once()
+        self.assertTrue(any("no space" in str(c) for c in self.core.log.call_args_list))
 
     def test_skips_duplicates_and_unpromising_pair(self):
         self.same_slots = True

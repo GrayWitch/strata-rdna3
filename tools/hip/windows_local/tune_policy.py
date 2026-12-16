@@ -95,7 +95,7 @@ def variants(cfg, slots):
     return out
 
 
-def _clean_group(value, name):
+def _clean_group(value, name, *, require_stable=True):
     if type(value) is not dict or set(value) != {"rows", "slots"}:
         raise ValueError(name + " 数据结构错误")
     rows, slots = value["rows"], value["slots"]
@@ -123,7 +123,7 @@ def _clean_group(value, name):
     if seen != {(task, rnd) for task in ("short", "long") for rnd in (1, 2, 3)}:
         raise ValueError(name + " 缺少轮次")
     clean_slots = [_slots(item) for item in slots]
-    if len(set(clean_slots)) != 1:
+    if require_stable and len(set(clean_slots)) != 1:
         raise ValueError(name + " 三轮实际 slots 不一致")
     return {"rows": clean_rows, "slots": clean_slots}
 
