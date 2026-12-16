@@ -86,32 +86,35 @@ def _token_count(opener, base, model, prompt):
     return count
 
 
-def _build_prompt(opener, base, model, seed):
+def _build_prompt(opener, base, model, seed, *, offset=0):
     # Scale the number of distinct records from an initial small probe, then verify the complete
     # prompt. A correction pass handles token/character ratio drift without repeatedly tokenizing
     # a growing prefix.
     probe, _ = _content(seed, 32)
     probe_n = _token_count(opener, base, model, probe)
-    paragraphs = max(32, int(32 * TARGET_TOKENS / probe_n))
+    paragraphs = max(32, int(32 * (TARGET_TOKENS + offset) / probe_n))
     for _ in range(12):
         prompt, facts = _content(seed, paragraphs)
         count = _token_count(opener, base, model, prompt)
-        if MIN_TOKENS <= count <= MAX_TOKENS:
+        if MIN_TOKENS + offset <= count <= MAX_TOKENS + offset:
             return prompt, facts, count
-        next_paragraphs = max(32, int(paragraphs * TARGET_TOKENS / count))
+        next_paragraphs = max(32, int(paragraphs * (TARGET_TOKENS + offset) / count))
         if next_paragraphs == paragraphs:
-            next_paragraphs += 1 if count < TARGET_TOKENS else -1
+            next_paragraphs += 1 if count < TARGET_TOKENS + offset else -1
         paragraphs = next_paragraphs
     raise RuntimeError(f"无法构造合规长文，最后一次 count_tokens 结果为 {count} tokens")
 
 
-def run_long(opener, base, model, seed):
-    """Send one deterministic ~259.5K-token recall request and return redacted metrics.
+def run_long(opener, base, model, seed, *, max_tokens=None, context=None):
+    """Send one deterministic near-limit recall request and return redacted metrics.
 
     The caller supplies a urllib-compatible opener and an API base URL, e.g.
     ``run_long(opener, 'http://127.0.0.1:5310', model, 42)``.
     """
-    prompt, facts, prompt_tokens = _build_prompt(opener, base, model, seed)
+    if context is None:
+        context = CONTEXT_TOKENS
+    offset = context - CONTEXT_TOKENS
+    prompt, facts, prompt_tokens = _build_prompt(opener, base, model, seed, offset=offset)
     started = time.perf_counter()
     body = {
         "model": model,
@@ -123,6 +126,8 @@ def run_long(opener, base, model, seed):
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
     req = urllib.request.Request(
         base.rstrip("/") + "/v1/chat/completions",
         json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -160,9 +165,9 @@ def run_long(opener, base, model, seed):
     actual_prompt_tokens = usage.get("prompt_tokens")
     if isinstance(actual_prompt_tokens, bool) or not isinstance(actual_prompt_tokens, int):
         raise RuntimeError("SSE usage 缺少整数 prompt_tokens")
-    if not MIN_TOKENS <= actual_prompt_tokens <= MAX_TOKENS:
+    if not MIN_TOKENS + offset <= actual_prompt_tokens <= MAX_TOKENS + offset:
         raise RuntimeError(f"SSE usage.prompt_tokens 超出目标范围：{actual_prompt_tokens}")
-    output_slack = CONTEXT_TOKENS - actual_prompt_tokens
+    output_slack = context - actual_prompt_tokens
     if output_slack < MIN_OUTPUT_SLACK:
         raise RuntimeError(f"实际 usage.prompt_tokens 只留下 {output_slack} tokens 输出余量")
     answer_folded = answer_text.casefold()

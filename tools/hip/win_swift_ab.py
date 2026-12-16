@@ -241,10 +241,12 @@ def request_json(opener, url, payload=None, timeout=30):
         return json.load(response)
 
 
-def stream_completion(opener, base, model, seed, prompt):
+def stream_completion(opener, base, model, seed, prompt, *, max_tokens=None):
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
             "reasoning_effort": "xhigh", "seed": seed, "temperature": 0,
             "top_p": 1, "stream": True, "stream_options": {"include_usage": True}}
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
     req = urllib.request.Request(base + "/v1/chat/completions",
                                  json.dumps(body, ensure_ascii=False).encode("utf-8"),
                                  {"Content-Type": "application/json"})

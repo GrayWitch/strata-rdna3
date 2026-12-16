@@ -107,6 +107,16 @@ class WinIqLongTests(unittest.TestCase):
         self.assertNotIn("reasoning", result)
         self.assertEqual(len(result["prompt_sha256"]), 64)
 
+    def test_smaller_context_only_changes_this_request(self):
+        for ctx in (65536, 131072):
+            opener = FakeOpener()
+            result = long.run_long(opener, "http://localhost:5310", "test-model", 42003,
+                                   context=ctx, max_tokens=2048)
+            self.assertLessEqual(abs(result["prompt_tokens"] - (ctx - 2644)), 500)
+            self.assertEqual(result["output_slack_tokens"], ctx - result["prompt_tokens"])
+            self.assertEqual(opener.completion_body["max_tokens"], 2048)
+        self.assertEqual(long.CONTEXT_TOKENS, 262144)
+
     def test_calibration_retries_after_oversized_candidate(self):
         opener = FakeOpener()
         opener.count_sequence = [100, 260500, 259600]

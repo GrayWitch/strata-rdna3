@@ -46,12 +46,22 @@ def add(main,ple):
 
 def config(key,ctx=106496,spec=4,effort='xhigh'):
  saved_path=sys.path[:]
+ _pcie_apply=None
  try:
   sys.path.insert(0,str(FRONT))
   from tools.gguf_reader import GGUFFile
   sys.path.insert(0,str(ROOT))
   from model_profiles import select_profile
   from hip_device import probe_device
+  if os.environ.get('STRATA_LOCAL_AUTO_PCIE')=='1' and os.environ.get('STRATA_LOCAL_XL_PCIE_KERNEL')!='1':
+   try:
+    import importlib.util
+    _pcie_spec=importlib.util.spec_from_file_location('pcie_policy',ROOT/'pcie_policy.py')
+    _pcie_mod=importlib.util.module_from_spec(_pcie_spec)
+    _pcie_spec.loader.exec_module(_pcie_mod)
+    _pcie_apply=_pcie_mod.apply
+   except (OSError,ImportError,AttributeError,SyntaxError):
+    _pcie_apply=None
  finally:sys.path[:]=saved_path
  folder=MODELS/key
  if folder.resolve().parent!=MODELS.resolve():raise ValueError('无效目录')
@@ -104,7 +114,8 @@ def config(key,ctx=106496,spec=4,effort='xhigh'):
   reason+='；已按显式环境变量为 XL 8192 prefill 启用专家加速（--pcie-mode kernel）'
  cache_root=ROOT/('cache'+cache_suffix)
  pin_root=ROOT/('pins'+cache_suffix)
- return dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ return _pcie_apply(ROOT,cfg) if _pcie_apply else cfg
 
 def read_api_key():
  path=ROOT/'api_key.txt'
@@ -125,6 +136,7 @@ def engine_environment(api_key,profile_env):
  child_env.pop('STRATA_LOCAL_IQ3_PREFILL_4096',None)
  child_env.pop('STRATA_LOCAL_XL_PREFILL_8192',None)
  child_env.pop('STRATA_LOCAL_XL_PCIE_KERNEL',None)
+ child_env.pop('STRATA_LOCAL_AUTO_PCIE',None)
  return child_env
 
 def serve(key,*options):
@@ -150,4 +162,5 @@ if __name__=='__main__':
  elif sys.argv[1]=='profile':
   ctx=int(sys.argv[3]) if len(sys.argv)>3 else 106496;spec=int(sys.argv[4]) if len(sys.argv)>4 else 4
   c=config(sys.argv[2],ctx,spec);prefill=c['args'][c['args'].index('--prefill')+1]
-  log(json.dumps({'model':c['model_name'],'profile':c['profile'],'ctx':ctx,'spec':spec,'prefill':int(prefill),'reason':c['profile_reason'],'device':c['device'],'exe':c['exe']},ensure_ascii=False,indent=2))
+  pcie=c['args'][c['args'].index('--pcie-mode')+1] if '--pcie-mode' in c['args'] else 'auto'
+  log(json.dumps({'pcie_mode':pcie,'model':c['model_name'],'profile':c['profile'],'ctx':ctx,'spec':spec,'prefill':int(prefill),'reason':c['profile_reason'],'device':c['device'],'exe':c['exe']},ensure_ascii=False,indent=2))

@@ -327,15 +327,22 @@ class WindowsLocalProfileTests(unittest.TestCase):
 
     def model_config(self, profile_id, *, legacy=False, ple_type=None, ctx=106496,
                      spec=4, enable_prefill_4096=False, enable_xl_prefill_8192=False,
-                     xl_pcie_kernel="0", ud4_engine=False):
+                     xl_pcie_kernel="0", auto_pcie=False, pcie_policy=True, ud4_engine=False):
         switch_value = "1" if enable_prefill_4096 else "0"
         xl_switch_value = "1" if enable_xl_prefill_8192 else "0"
         switches = {"STRATA_LOCAL_IQ3_PREFILL_4096": switch_value,
                     "STRATA_LOCAL_XL_PREFILL_8192": xl_switch_value,
-                    "STRATA_LOCAL_XL_PCIE_KERNEL": xl_pcie_kernel}
+                    "STRATA_LOCAL_XL_PCIE_KERNEL": xl_pcie_kernel,
+                    "STRATA_LOCAL_AUTO_PCIE": "1" if auto_pcie else "0"}
         with patch.dict(os.environ, switches):
             core = self.load_core()
         self.loaded_core = core
+        policy = core.ROOT / "pcie_policy.py"
+        if pcie_policy:
+            policy.write_text("def apply(root, config):\n    config['pcie_policy_called'] = True\n    return config\n",
+                              encoding="utf-8")
+        elif policy.exists():
+            policy.unlink()
         data = core.FRONT / "data"
         data.mkdir(parents=True, exist_ok=True)
         (data / "qwen4-prior-profile.bin").touch()
@@ -368,6 +375,26 @@ class WindowsLocalProfileTests(unittest.TestCase):
               patch.dict(sys.modules, hip_device=device, model_profiles=profiles),
               compact_fixture_sizes(native, ple, mtp)):
             return core.config(key, ctx=ctx, spec=spec)
+
+    def test_auto_pcie_is_opt_in_and_applies_fixture_policy(self):
+        default = self.model_config("gsq")
+        self.assertNotIn("pcie_policy_called", default)
+        enabled = self.model_config("gsq", auto_pcie=True)
+        self.assertTrue(enabled["pcie_policy_called"])
+
+    def test_auto_pcie_yields_to_explicit_xl_switch_and_missing_policy(self):
+        xl = self.model_config("xl", ctx=262144, enable_xl_prefill_8192=True,
+                               xl_pcie_kernel="1", auto_pcie=True, ud4_engine=True)
+        self.assertNotIn("pcie_policy_called", xl)
+        self.assertIn("--pcie-mode", xl["args"])
+        missing = self.model_config("gsq", auto_pcie=True, pcie_policy=False)
+        self.assertNotIn("pcie_policy_called", missing)
+
+    def test_auto_pcie_switch_is_removed_from_child_environment(self):
+        config = self.model_config("gsq", auto_pcie=True)
+        self.assertNotIn("STRATA_LOCAL_AUTO_PCIE", config["env"])
+        child = self.loaded_core.engine_environment("test-key", config["env"])
+        self.assertNotIn("STRATA_LOCAL_AUTO_PCIE", child)
 
     def test_core_config_selects_standard_and_legacy_directory_layouts(self):
         for legacy, profile_id in ((False, "swift"), (True, "gsq")):
