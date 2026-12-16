@@ -12,11 +12,15 @@
 
 | 模型 | 实测量化版本 | Hugging Face 仓库 |
 |---|---|---|
-| GSQ | `IQ3_XXS` | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| GSQ | `IQ3_XXS`、`Q4_K_S` | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
 | Swift | `IQ3_S` | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) |
 | Unsloth | `UD-IQ4_XS`、`UD-Q4_K_XL` | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
 
 复现下表时，GSQ 和 Swift 的主分片搭配 `Q8_0` 格式的 n-gram 表（PLE），两个 Unsloth 版本搭配 `IQ4_NL`。原始第二分片若是 `BF16`，导入器会保留它。即使使用相同的计算内核，不同 PLE 的输出和速度也可能不同。
+
+## GSQ Q4_K_S 与 Q4 KV 缓存
+
+GSQ `Q4_K_S` + `Q8_0` PLE 已接入[独立 Windows HIP 引擎](tools/hip/windows_local/README.md#配置如何选择)。Q4_K_S 指模型权重，不代表 KV 缓存也是 Q4。三轮对照中，改用 `q4_0` 后，256K 的 KV 容量从 3.26 降到 1.97 GiB，但固定长文任务平均多用 1.70 秒，生成速度波动较大。**默认仍用 INT8**。[128K / 256K 速度、质量和逐轮记录](benchmarks/rx7900xt-20261216/kv-q4.md)
 
 ## 长上下文实测
 
