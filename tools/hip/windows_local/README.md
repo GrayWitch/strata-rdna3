@@ -34,6 +34,8 @@ MTP、思考强度、可选的长文加速和本机校准放在「高级设置�
 
 **逐字一致不等于答对。** 读取或生成有潜力、但未过自动启用条件的有效候选另存为 `state/local-tuning/*.review.json`，供复查输出差异、速度取舍和实际缓存槽位。只保存合成任务的摘要与测量数据，不保存回答或思考原文。这份清单不会被启动器用来选参数，也不会触发额外跑分。[旧候选按标准答案复评的结果与规则](../../../benchmarks/rx7900xt-20261216/quality-review.md)。
 
+**128K / 256K 离线复评。** 常规校准之外，可另做[100 题三轮复评](../quality-ab.md)。启动器仅在常规校准未选中参数时读取已单独发布的 `*.quality.json`，重新按答案、格式和耗时判定。思考文字变化本身不扣分。[查看各档实测和通过情况](../../../benchmarks/rx7900xt-20261216/quality-v1.md)。便携部署时把 `windows_local/quality_policy.py` 和 `tools/hip/quality_compare.py` 放到 `core.py` 旁；如需运行复评，把 `win_quality_ab.py`、`quality_long.py`、`quality_math_logic.py`、`quality_short.py` 一起放到部署的 `tools/hip/`。不要复制其他机器的测量记录。
+
 记录写入 `state/local-tuning`，启动时按本机设备、引擎、模型文件指纹、上下文和参数重新核验，未命中时保持原配置。显存余量无法确认、已用显存超过 2048 MiB、可用物理内存低于 22 GiB 或剩余提交空间低于 29.5 GiB 时不采用新记录。此前已验证的 PCIe 组合和手动参数优先，不重复覆盖。设置 `STRATA_LOCAL_TUNING=0` 可单独禁用新版校准及其结果。`core.py profile <目录名> <上下文token数> 4` 可检查实际选路而不启动模型。服务运行后仍由引擎原有的 `--kv-grow` 和分块规划器管理资源，不在生成中途更换校准配置。
 
 ### 同一篇长文，换个问题
@@ -90,17 +92,9 @@ python tools/hip/audit_mtp_runtime.py D:\Strata\models\GSQ\mtp-q4-from-gsq D:\Te
 
 ## 可选：加快 GSQ / Swift 的长文读取
 
-如果 `models` 下的文件夹名是 `GSQ` 或 `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0`，可直接双击 `启动-GSQ-256K-快速预填充.cmd` 或 `启动-Swift-256K-快速预填充.cmd`。这两个入口只监听 `127.0.0.1`，使用 256K、MTP 4 和 xhigh。一次只开一个服务。其他目录名请用下面的管理器方式。
+打开 `Strata.exe`，选择模型、**128K 或 256K、MTP 4**。有本机合格记录且资源充足时，无需手动开启。否则可在「高级设置」勾选「快速读取长文（GSQ / Swift）」来试用 4096 分块。取消勾选恢复自动选择。
 
-默认预填充上限仍为 2048。要试用 4096，请在含新版启动脚本的部署目录打开 PowerShell，运行以下命令，并在管理器中选 **128K 或 256K、MTP 4**。把 `GSQ` 换成实际模型目录名。`profile` 只检查配置，不启动服务；最后一行会打开管理器。
-
-```powershell
-$env:STRATA_LOCAL_IQ3_PREFILL_4096 = '1'
-.\runtime\python\python.exe -B -X utf8 .\core.py profile 'GSQ' 262144 4
-.\启动-模型管理器.cmd
-```
-
-只有上表的 `gsq` 和 `swift` 硬件及模型配置、`Q8_0` PLE、指定的上下文上限和 MTP 4 同时满足时才启用。实际分块由引擎按输入长度决定。短输入可能不受影响。该选项不改模型、思考预算或 KV 精度，使用独立的 `cache-pf4096` 和 `pins-pf4096`，原缓存和固定前缀不会带入。它可能增加内存压力，也可能改变生成结果。要恢复原设置，先退出管理器，在该窗口运行 `Remove-Item Env:STRATA_LOCAL_IQ3_PREFILL_4096 -ErrorAction SilentlyContinue` 后重开管理器。
+只有上表的 `gsq` 和 `swift` 硬件及模型配置、`Q8_0` PLE、指定的上下文上限和 MTP 4 同时满足时才启用。实际分块由引擎按输入长度决定。短输入可能不受影响。该选项不改模型、思考预算或 KV 精度，使用独立的 `cache-pf4096` 和 `pins-pf4096`，原缓存和固定前缀不会带入。它可能增加内存压力，也可能改变生成结果。如果另行设置了手动环境变量，先退出管理器，在同一 PowerShell 窗口运行 `Remove-Item Env:STRATA_LOCAL_IQ3_PREFILL_4096 -ErrorAction SilentlyContinue` 后重开管理器。
 
 2026-12-15，Windows HIP、RX 7900 XT 20 GB、9800X3D、32 GB RAM。两组均为 262144 上限、内置 MTP 4、关闭后缀草稿、INT8 KV、xhigh、温度 0，无前缀命中。每组独立启动三轮，取算术平均。下表为当日长文对照，**不是输出生成速度**；128K 指实际输入，不是把启动上限改为 128K 的另一次测量。
 
