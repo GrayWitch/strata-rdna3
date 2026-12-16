@@ -326,9 +326,13 @@ class WindowsLocalProfileTests(unittest.TestCase):
         return core
 
     def model_config(self, profile_id, *, legacy=False, ple_type=None, ctx=106496,
-                     spec=4, enable_prefill_4096=False, ud4_engine=False):
+                     spec=4, enable_prefill_4096=False, enable_xl_prefill_8192=False,
+                     ud4_engine=False):
         switch_value = "1" if enable_prefill_4096 else "0"
-        with patch.dict(os.environ, {"STRATA_LOCAL_IQ3_PREFILL_4096": switch_value}):
+        xl_switch_value = "1" if enable_xl_prefill_8192 else "0"
+        switches = {"STRATA_LOCAL_IQ3_PREFILL_4096": switch_value,
+                    "STRATA_LOCAL_XL_PREFILL_8192": xl_switch_value}
+        with patch.dict(os.environ, switches):
             core = self.load_core()
         self.loaded_core = core
         data = core.FRONT / "data"
@@ -359,7 +363,7 @@ class WindowsLocalProfileTests(unittest.TestCase):
             ud4.mkdir(parents=True, exist_ok=True)
             (ud4 / "strata.exe").touch()
         device = SimpleNamespace(probe_device=Mock(return_value={"supported": True, "gpu_mib": 20000}))
-        with (patch.dict(os.environ, {"STRATA_LOCAL_IQ3_PREFILL_4096": switch_value}),
+        with (patch.dict(os.environ, switches),
               patch.dict(sys.modules, hip_device=device, model_profiles=profiles),
               compact_fixture_sizes(native, ple, mtp)):
             return core.config(key, ctx=ctx, spec=spec)
@@ -417,6 +421,59 @@ class WindowsLocalProfileTests(unittest.TestCase):
                 self.assertEqual(config["cache_dir"], str(self.root / "cache/renamed-catalog-entry"))
                 self.assertEqual(config["pin_dir"], str(self.root / "pins/renamed-catalog-entry"))
                 self.assertIn(reason_fragment, config["profile_reason"])
+
+    def test_verified_xl_defaults_to_2048_and_original_cache_paths(self):
+        config = self.model_config("xl", ctx=262144, ud4_engine=True)
+        self.assertEqual(config["profile"], "xl")
+        self.assertEqual(self.prefill(config), "2048")
+        self.assertEqual(config["cache_dir"], str(self.root / "cache/renamed-catalog-entry"))
+        self.assertEqual(config["pin_dir"], str(self.root / "pins/renamed-catalog-entry"))
+
+    def test_explicit_xl_prefill_8192_requires_verified_xl_settings(self):
+        key = "renamed-catalog-entry"
+        config = self.model_config("xl", ctx=262144, spec=4,
+                                   enable_xl_prefill_8192=True, ud4_engine=True)
+        self.assertEqual(self.prefill(config), "8192")
+        self.assertEqual(config["cache_dir"], str(self.root / "cache-pf8192" / key))
+        self.assertEqual(config["pin_dir"], str(self.root / "pins-pf8192" / key))
+        self.assertIn("已按显式环境变量为 XL 启用 8192 prefill", config["profile_reason"])
+        self.assertNotIn("STRATA_LOCAL_XL_PREFILL_8192", config["env"])
+        self.assertNotIn("STRATA_LOCAL_IQ3_PREFILL_4096", config["env"])
+        child_env = self.loaded_core.engine_environment("test-key", config["env"])
+        self.assertNotIn("STRATA_LOCAL_XL_PREFILL_8192", child_env)
+        self.assertNotIn("STRATA_LOCAL_IQ3_PREFILL_4096", child_env)
+
+    def test_xl_switch_rejects_wrong_profile_ple_context_or_spec(self):
+        cases = (
+            ("iq4", "IQ4_NL", 262144, 4, "需要已验证的 xl profile"),
+            ("xl", "Q8_0", 262144, 4,
+             "该优化配置未实测兼容 PLE Q8_0"),
+            ("xl", "IQ4_NL", 131072, 4,
+             "ctx 必须为 262144"),
+            ("xl", "IQ4_NL", 262144, 3,
+             "spec 必须为 4"),
+        )
+        for profile_id, ple_type, ctx, spec, reason_fragment in cases:
+            with self.subTest(profile=profile_id, ple=ple_type, ctx=ctx, spec=spec):
+                config = self.model_config(profile_id, ple_type=ple_type,
+                                           ctx=ctx, spec=spec, enable_xl_prefill_8192=True,
+                                           ud4_engine=True)
+                self.assertEqual(self.prefill(config), "2048")
+                key = "renamed-catalog-entry"
+                self.assertEqual(config["cache_dir"], str(self.root / "cache" / key))
+                self.assertEqual(config["pin_dir"], str(self.root / "pins" / key))
+                self.assertIn(reason_fragment, config["profile_reason"])
+
+    def test_iq3_and_xl_prefill_switches_do_not_enable_each_other(self):
+        config = self.model_config("xl", ple_type="IQ4_NL", ctx=262144,
+                                   spec=4, enable_prefill_4096=True, ud4_engine=True)
+        self.assertEqual(self.prefill(config), "2048")
+        self.assertIn("需要已验证的 gsq 或 swift profile", config["profile_reason"])
+
+        config = self.model_config("gsq", ple_type="Q8_0", ctx=262144,
+                                   spec=4, enable_xl_prefill_8192=True)
+        self.assertEqual(self.prefill(config), "2048")
+        self.assertIn("需要已验证的 xl profile", config["profile_reason"])
 
     def test_core_config_falls_back_when_ud4_engine_is_missing(self):
         config = self.model_config("iq4")

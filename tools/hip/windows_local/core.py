@@ -80,6 +80,16 @@ def config(key,ctx=106496,spec=4,effort='xhigh'):
   else:
    prefill=4096
    reason+='；已按显式环境变量启用 4096 prefill（PLE=Q8_0，ctx=%s，spec=4）'%int(ctx)
+ if os.environ.get('STRATA_LOCAL_XL_PREFILL_8192')=='1':
+  rejected=[]
+  if not selected or selected.get('id')!='xl':rejected.append('需要已验证的 xl profile')
+  if not selected or selected.get('ple_type')!='IQ4_NL':rejected.append('PLE 类型必须为 IQ4_NL')
+  if int(ctx)!=262144:rejected.append('ctx 必须为 262144')
+  if int(spec)!=4:rejected.append('spec 必须为 4')
+  if rejected:reason+='；XL 8192 prefill 请求未启用：'+'；'.join(rejected)
+  else:
+   prefill=8192
+   reason+='；已按显式环境变量为 XL 启用 8192 prefill（PLE=IQ4_NL，ctx=262144，spec=4）'
  cache=selected['cache'] if selected else 'auto'
  args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(int(spec)),'--spec-min-p','0.5','--mtp-q4','proj']
  if selected:args+=['--suffix-draft','0'];exe=ROOT/selected['exe'];cwd=exe.parent;env=dict(selected.get('env',{}))
@@ -87,8 +97,9 @@ def config(key,ctx=106496,spec=4,effort='xhigh'):
  for p in [*paths.values(),pack/'tokenizer/tokenizer.json',pack/'native_experts.txt',mtp/'experts.bin',exe]:
   if not p.exists():raise FileNotFoundError(str(p))
  env['STRATA_ARENA_PIN_GIB']='8'
- cache_root=ROOT/'cache-pf4096' if prefill==4096 else ROOT/'cache'
- pin_root=ROOT/'pins-pf4096' if prefill==4096 else ROOT/'pins'
+ cache_suffix=f'-pf{prefill}' if prefill!=2048 else ''
+ cache_root=ROOT/('cache'+cache_suffix)
+ pin_root=ROOT/('pins'+cache_suffix)
  return dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
 
 def read_api_key():
@@ -108,6 +119,7 @@ def engine_environment(api_key,profile_env):
    child_env.pop(name,None)
  child_env.update(profile_env)
  child_env.pop('STRATA_LOCAL_IQ3_PREFILL_4096',None)
+ child_env.pop('STRATA_LOCAL_XL_PREFILL_8192',None)
  return child_env
 
 def serve(key,*options):
