@@ -823,6 +823,7 @@ function msgEl(m, i) {
     el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
       `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
+      `<button class="st-btn st-btn--icon" data-msg-regen aria-label="重新生成" title="重新生成">${icon("refresh")}</button>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="复制回答" title="复制">${icon("copy")}</button></div>`;
     updateAssistant(el, m, false);
   }
@@ -903,6 +904,8 @@ function updateAssistant(el, m, streaming) {
   }
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? "已停止" : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
+  const regen = el.querySelector("[data-msg-regen]");
+  if (regen) { regen.hidden = streaming; regen.disabled = !!busy; }
 }
 function renderChat() {
   const chat = $("chat");
@@ -943,6 +946,8 @@ $("chat").addEventListener("click", (e) => {
   }
   const cc = e.target.closest("[data-code-copy]");
   if (cc) { copyText(cc.closest(".st-code").querySelector("pre").textContent, cc); return; }
+  const mr = e.target.closest("[data-msg-regen]");
+  if (mr) { regenerate(+mr.closest(".st-msg").dataset.i); return; }
   const mc = e.target.closest("[data-msg-copy]");
   if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
@@ -1009,6 +1014,7 @@ function setBusy(on) {
   $("stop-btn").hidden = !on;
   $("send-btn").disabled = on;
   $("composer-hint").textContent = on ? "" : "Shift+Enter 换行";
+  document.querySelectorAll("[data-msg-regen]").forEach((b) => { b.disabled = on; });
 }
 
 async function send() {
@@ -1020,6 +1026,20 @@ async function send() {
   renderAttachments();
   $("input").value = "";
   autosize();
+  await streamAssistant();
+}
+
+async function regenerate(index) {
+  if (busy || index <= 0 || index >= messages.length) return;
+  if (messages[index].role !== "assistant" || messages[index - 1].role !== "user") return;
+  for (const k of [...previewPrefs.keys()]) {
+    if (Number(k.split(":")[0]) >= index) previewPrefs.delete(k);
+  }
+  messages.splice(index);
+  await streamAssistant();
+}
+
+async function streamAssistant() {
   const m = {role: "assistant", text: "", reasoning: "", time: Date.now()};
   messages.push(m);
   renderChat();
