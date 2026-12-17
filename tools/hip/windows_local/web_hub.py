@@ -1144,6 +1144,13 @@ class HubHandler(BaseHTTPRequestHandler):
                 fwd_headers["Authorization"] = "Bearer " + core.read_api_key()
             except Exception:
                 pass
+        # Rewrite Origin/Referer only for verified same-origin Hub requests so internal server CSRF check matches port
+        if self._is_same_origin():
+            for hk in list(fwd_headers):
+                if hk.lower() == "origin":
+                    fwd_headers[hk] = f"http://127.0.0.1:{port}"
+                elif hk.lower() == "referer":
+                    fwd_headers[hk] = f"http://127.0.0.1:{port}/"
         fwd_headers["Host"] = f"127.0.0.1:{port}"
         target = path + (f"?{query}" if query else "")
 

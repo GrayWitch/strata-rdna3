@@ -202,7 +202,7 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  exposed_name=dedup[0] if dedup else info['name']
  aliases=dedup[1:] if len(dedup)>1 else []
  if dedup:reason+='；对外 API 模型名：'+', '.join(dedup)
- cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=exposed_name,aliases=aliases,arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting=drafting_mode,kv=kv_mode,cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=exposed_name,aliases=aliases,trusted_origins=['http://127.0.0.1:18993','http://localhost:18993'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting=drafting_mode,kv=kv_mode,cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
  if use_df2:cfg['dflash2']={'pack':str(df2_pack),'family':'qwen4','tap':'block-input'}
  elif drafting_mode=='off':cfg['mtp']=False
  if use_vision:
