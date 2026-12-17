@@ -86,7 +86,10 @@ inline bool copy_meta(const std::string& src, const std::string& dst, std::strin
         if (type == GGUF_TYPE_STRING) {
             std::string v;
             if (!r.str(v)) { err = r.err; return false; }
-            if (keep) gguf_set_val_str(out, key.c_str(), v.c_str());
+            if (keep) {
+                if (key == "tokenizer.ggml.pre" && v == "qwen4") v = "qwen35";
+                gguf_set_val_str(out, key.c_str(), v.c_str());
+            }
         } else if (type == GGUF_TYPE_ARRAY) {
             uint32_t et = 0;
             uint64_t n = 0;
