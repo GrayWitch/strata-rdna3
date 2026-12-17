@@ -1942,7 +1942,17 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
         // [claude perf-20261211] QSAQUAD (default on): the four-lanes-per-block decode scorer, the same score bits
         static const bool quad = [] { const char* v = std::getenv("STRATA_QSA_QUAD"); return v == nullptr || std::atoi(v) != 0; }();
         if (quad) {
-            static const unsigned qgrid = [] { const char* v = std::getenv("STRATA_QSA_QUAD_GRID"); const int g = v ? std::atoi(v) : 0; return g > 0 ? (unsigned) g : 384u; }();
+            static const unsigned qgrid = [] {
+                const char* v = std::getenv("STRATA_QSA_QUAD_GRID");
+                const int g = v ? std::atoi(v) : 0;
+                if (g > 0) return (unsigned) g;
+                int dev = 0, cu = 0;
+                if (cudaGetDevice(&dev) == cudaSuccess &&
+                    cudaDeviceGetAttribute(&cu, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && cu > 0)
+                    return (unsigned) std::max(128, 4 * cu);
+                (void) cudaGetLastError();
+                return 384u;
+            }();
             block_scores_quad_kernel<<<qgrid, 256, 0, (cudaStream_t) stream>>>(pooled, dead, q_idx, steps, (int) nq, max_blocks, scores);
             const cudaError_t e = cudaGetLastError();
             if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores quad: %s\n", cudaGetErrorString(e)); std::exit(1); }

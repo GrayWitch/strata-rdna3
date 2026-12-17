@@ -4258,7 +4258,12 @@ int main(int argc, char** argv) {
         // one card: the copy engine stages them as the host plans each layer (262K, 1.3 % misses: 13.76 ms/window; the
         // copy kernel in the graph 14.75, the expert kernel reading mapped blobs 14.48); --pcie-mode sets it.  Not on a
         // tensor-parallel pair (its card 0 waited for the copy engine's flag forever: the copy kernel there)
-        if (o.pcie_mode == "auto" && o.tensor_parallel == 0) o.pcie_mode = "dma";
+        if (o.pcie_mode == "auto" && o.tensor_parallel == 0)
+        #if defined(_WIN32) && defined(STRATA_USE_HIP)
+            o.pcie_mode = "kernel";
+        #else
+            o.pcie_mode = "dma";
+        #endif
     }
 #endif
     // STRATA_PCIE_BALANCE=1 (opt-in): each verify layer's PCIe count from measured costs (Verifier::set_pcie_balance)
@@ -7006,7 +7011,14 @@ int main(int argc, char** argv) {
         // STRATA_PIN_BY_NEED_SKIP=<n> forces R.  Single GPU, profile given, no helper caches only.
         std::vector<std::pair<int32_t, int32_t>> pin_cand;   // the non-resident estimate, by decreasing rank, then the resident one
         size_t pin_nonres = 0;                               // (how many of them are the non-resident estimate)
-        if (const char* pn = std::getenv("STRATA_PIN_BY_NEED"); pn != nullptr && pn[0] != '\0' && pn[0] != '0') {
+        const char* pn = std::getenv("STRATA_PIN_BY_NEED");
+        const bool pin_need_on =
+#if defined(_WIN32) && defined(STRATA_USE_HIP)
+            pn == nullptr || (pn[0] != '\0' && pn[0] != '0');
+#else
+            pn != nullptr && pn[0] != '\0' && pn[0] != '0';
+#endif
+        if (pin_need_on) {
             const char* off_why = profile.empty() ? "it needs --expert-profile (the ranking)"
                                 : multi_gpu || o.peer_device >= 1 ? "not with a layer split or a peer GPU"
                                 : std::any_of(o.expert_cache_remote.begin(), o.expert_cache_remote.end(),
@@ -7052,22 +7064,31 @@ int main(int argc, char** argv) {
                         ++skip;
                     }
                 }
-                std::vector<uint8_t> seen((size_t) (g.n_layers * g.n_expert), 0);
-                for (const auto& pr : profile)
-                    if (pr.first >= 0 && pr.first < g.n_layers && pr.second >= 0 && pr.second < g.n_expert)
-                        seen[(size_t) (pr.first * g.n_expert + pr.second)] = 1;
-                pin_cand.assign(profile.begin() + (long) skip, profile.end());
-                for (int64_t l = 0; l < g.n_layers; ++l)
-                    for (int64_t e = 0; e < g.n_expert; ++e)
-                        if (!seen[(size_t) (l * g.n_expert + e)]) pin_cand.emplace_back((int32_t) l, (int32_t) e);
-                pin_nonres = pin_cand.size();   // (the report counts these)
-                // what the cap leaves over goes to the pairs taken as GPU-resident (last in line): the adaptive tier
-                // swaps them out as the conversation moves, and the prompt read streams whatever is not resident then
-                pin_cand.insert(pin_cand.end(), profile.begin(), profile.begin() + (long) skip);
-                std::fprintf(stderr, "strata generate: pin by need: %zu of the %zu ranked pairs taken as GPU-resident "
-                                     "(STRATA_PIN_BY_NEED_SKIP=<n> sets it), %zu candidates to pin\n",
-                             skip, profile.size(), pin_nonres);
-                arena_src.set_pin_priority(pin_cand, pin_nonres);
+                if (skip >= profile.size()) {
+                    // every ranked pair is taken as GPU-resident: with no candidates the pin-by-need override would
+                    // register 0 ranges (0 MiB), leaving the host arena unpinned during prefill loans.  Leave the
+                    // priority unset so the normal prefix arena pinning (up to STRATA_ARENA_PIN_GIB) stays in force.
+                    std::fprintf(stderr, "strata generate: pin by need: all %zu ranked pairs taken as GPU-resident "
+                                         "(STRATA_PIN_BY_NEED_SKIP=<n> sets it); the prefix pinning stays\n",
+                                 profile.size());
+                } else {
+                    std::vector<uint8_t> seen((size_t) (g.n_layers * g.n_expert), 0);
+                    for (const auto& pr : profile)
+                        if (pr.first >= 0 && pr.first < g.n_layers && pr.second >= 0 && pr.second < g.n_expert)
+                            seen[(size_t) (pr.first * g.n_expert + pr.second)] = 1;
+                    pin_cand.assign(profile.begin() + (long) skip, profile.end());
+                    for (int64_t l = 0; l < g.n_layers; ++l)
+                        for (int64_t e = 0; e < g.n_expert; ++e)
+                            if (!seen[(size_t) (l * g.n_expert + e)]) pin_cand.emplace_back((int32_t) l, (int32_t) e);
+                    pin_nonres = pin_cand.size();   // (the report counts these)
+                    // what the cap leaves over goes to the pairs taken as GPU-resident (last in line): the adaptive tier
+                    // swaps them out as the conversation moves, and the prompt read streams whatever is not resident then
+                    pin_cand.insert(pin_cand.end(), profile.begin(), profile.begin() + (long) skip);
+                    std::fprintf(stderr, "strata generate: pin by need: %zu of the %zu ranked pairs taken as GPU-resident "
+                                         "(STRATA_PIN_BY_NEED_SKIP=<n> sets it), %zu candidates to pin\n",
+                                 skip, profile.size(), pin_nonres);
+                    arena_src.set_pin_priority(pin_cand, pin_nonres);
+                }
             }
         }
         // The arena pins until the OS refuses; on Windows that leaves no page-locked memory for the small buffers the
@@ -9519,6 +9540,7 @@ int main(int argc, char** argv) {
         for (; i < pos.size(); ++i) {   // a streamed state's indexer keys and RoPE tables past t_res
             const strata::core::KvPlanPos& q = pos[i];
             if (q.kv) continue;
+            if (lazy < fresh_n) { ++lazy; continue; }
             int64_t dd = -1;
             if (idx_on_kv && ii < idle_kv.size()) { dd = idle_kv[ii++]; ++on_idle; }
             else {
@@ -9891,7 +9913,21 @@ int main(int argc, char** argv) {
             const int64_t c1 = (int64_t) (xcache.slot_offset(kvg.top) / G);
             const int64_t cfloor = (int64_t) ((xcache.slot_offset(kvg.floor) + G - 1) / G);
             const int64_t t_res = kvs_at > 0 ? kvs_at : o.max_context;
-            if (!kvf_plan(kvl1, dev, nullptr, 0, *xcache.vmm_range(), c1, cfloor, t_res, 0, nullptr, 0) ||
+            int64_t fresh_n = 0;
+            {
+                const char* fv = std::getenv("STRATA_KV_FRESH_KEEP_MIB");
+                const int64_t keep_mib = (fv != nullptr && fv[0] != '\0') ? std::atoll(fv)
+            #if defined(_WIN32) && defined(STRATA_USE_HIP)
+                                                                          : 1280;
+            #else
+                                                                          : 512;
+            #endif
+                if (keep_mib >= 0) {
+                    const int64_t avail = std::max<int64_t>(0, (int64_t) strata::core::device_free_bytes() - (keep_mib << 20));
+                    fresh_n = avail / (int64_t) G;
+                }
+            }
+            if (!kvf_plan(kvl1, dev, nullptr, 0, *xcache.vmm_range(), c1, cfloor, t_res, 0, nullptr, fresh_n) ||
                 !strata::core::qsa_kv_elastic_plan_close() || cudaDeviceSynchronize() != cudaSuccess) {
                 std::fprintf(stderr, "strata generate: the elastic K/V's load-time plan failed: the K/V stays at %lld cells\n",
                              (long long) kvg.cells);

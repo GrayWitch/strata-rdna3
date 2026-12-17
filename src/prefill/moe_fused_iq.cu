@@ -128,6 +128,11 @@ __host__ __device__ constexpr int raw_words(int t) {
 // [claude] q4pf: the formats read a 256-value super-block at a time along K (a down in one of them needs n_ff % 256 == 0)
 __host__ __device__ constexpr bool kq_sb(int t) { return t == T_Q4_K || t == T_Q5_K || t == T_Q6_K; }
 __host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S; }
+__host__ __device__ constexpr bool sb256(int t) {
+    return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S ||
+           t == T_IQ3_XXS || t == T_IQ3_S || t == T_IQ4_XS ||
+           t == T_Q4_K || t == T_Q5_K || t == T_Q6_K;
+}
 __host__ __device__ constexpr int grid_bytes(int t) {
     return t == T_IQ2_XXS ? 256 * 8 : t == T_IQ2_XS ? 512 * 8 : t == T_IQ2_S ? 1024 * 8 : t == T_IQ3_XXS ? 256 * 4
          : t == T_IQ3_S ? 512 * 4 : 0;
@@ -1164,7 +1169,8 @@ native_h11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _F
     constexpr int NS = KD / 64;                           // 64-value stages along K
     constexpr int NFB = (GU ? GU_ROWS_N : D_ROWS_N) / NW_ROWS;     // work items per tile
     constexpr int BS = block_bytes(WT);
-    constexpr bool K16 = per16(WT);
+    constexpr bool K16 = per16(WT) || WT == T_Q6_K;
+    constexpr bool SB = GU || sb256(WT);
     constexpr int GB = grid_bytes(WT) > 0 ? grid_bytes(WT) : 16;
     __shared__ __align__(32) _Float16 wtbuf[2 * NW_ROWS * HLD];
     _Float16(*wt)[NW_ROWS][HLD] = reinterpret_cast<_Float16(*)[NW_ROWS][HLD]>(wtbuf);
@@ -1199,10 +1205,10 @@ native_h11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _F
         const uint8_t* wrow = GU ? blob + ((ur & 1) ? geo.up_off : 0) + (size_t) (fb * (NW_ROWS / 2) + (ur >> 1)) * geo.gu_row
                                  : blob + geo.down_off + (size_t) (rbase + ur) * geo.d_row;
         auto unit = [&](int s) -> const uint8_t* {
-            if (GU) return wrow + (s >> 2) * BS;
+            if constexpr (SB) return wrow + (s >> 2) * BS;
             return (WT == T_IQ4_NL || WT == T_Q5_1 || WT == T_Q8_0) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
         };
-        auto sub = [&](int s) { return GU ? 2 * (s & 3) + uj : uj; };
+        auto sub = [&](int s) { return SB ? 2 * (s & 3) + uj : uj; };
         // values 32 uj .. 32 uj + 31 of the stage for row ur, scaled, as FP16
         auto put = [&](const uint32_t (&raw)[raw_words(WT)], int buf) {
             uint32_t q[8];
@@ -1476,7 +1482,7 @@ native_h11p_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _
     constexpr int BS = block_bytes(WT);
     constexpr bool K16 = per16(WT) || WT == T_Q6_K;           // [claude] q4pf: Q6_K's scale per 16 values
     // [claude] q4pf: the formats read a super-block at a time along K (gate/up; the K-quant downs of Qwen4's packs)
-    constexpr bool SB = GU || kq_sb(WT);
+    constexpr bool SB = GU || sb256(WT);
     static_assert(!SB || KD % 256 == 0, "a super-block format along K needs whole super-blocks");
     constexpr int GB = grid_bytes(WT) > 0 ? grid_bytes(WT) : 16;
     constexpr int TP = NT * kTileRows;                    // tokens of a work item
@@ -2092,6 +2098,17 @@ constexpr bool kKqDown = !strata::core::kFlashNextShape && D_ROWS_K % 256 == 0;
 bool kq_pair_shape(int gu_type, int d_type) {
 #if defined(__HIPCC__)
     if constexpr (!kKqDown) return false;
+    static const bool all_sb = [] {
+        const char* v = std::getenv("STRATA_PF_F16_ALL");
+        return !(v != nullptr && v[0] == '0');
+    }();
+    if (all_sb) {
+        const bool gu_ok = gu_type == T_Q4_K || gu_type == T_Q5_K || gu_type == T_IQ4_XS ||
+                           gu_type == T_IQ3_S || gu_type == T_IQ3_XXS ||
+                           gu_type == T_IQ2_S || gu_type == T_IQ2_XS || gu_type == T_IQ2_XXS;
+        const bool d_ok = sb256(d_type);
+        return gu_ok && d_ok;
+    }
     const bool gu_ok = gu_type == T_Q4_K || gu_type == T_Q5_K || gu_type == T_IQ4_XS;
     const bool d_ok = d_type == T_Q5_K || d_type == T_Q6_K;
     return gu_ok && d_ok;
@@ -2425,6 +2442,13 @@ void experts_native_f16(const Batch& b, const NativeGeom& g, int n_expert, int64
         if constexpr (decltype(on)::value) {
             if (g.d_type == T_Q5_K) { STRATA_NH_D(T_Q5_K); return true; }
             if (g.d_type == T_Q6_K) { STRATA_NH_D(T_Q6_K); return true; }
+            if (g.d_type == T_Q4_K) { STRATA_NH_D(T_Q4_K); return true; }
+            if (g.d_type == T_IQ4_XS) { STRATA_NH_D(T_IQ4_XS); return true; }
+            if (g.d_type == T_IQ3_S) { STRATA_NH_D(T_IQ3_S); return true; }
+            if (g.d_type == T_IQ3_XXS) { STRATA_NH_D(T_IQ3_XXS); return true; }
+            if (g.d_type == T_IQ2_S) { STRATA_NH_D(T_IQ2_S); return true; }
+            if (g.d_type == T_IQ2_XS) { STRATA_NH_D(T_IQ2_XS); return true; }
+            if (g.d_type == T_IQ2_XXS) { STRATA_NH_D(T_IQ2_XXS); return true; }
         }
         return false;
     };

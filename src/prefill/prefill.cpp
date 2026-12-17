@@ -6200,6 +6200,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     int cpu_set = -1;                     // auto: the wall events' set, -1 when not measured
                     bool cpu_cold = false;                // auto: one-time costs in the window (no reading)
                     if (fused_l) {
+                        if (fused_nat && fused::f16_on()) {
+                            static bool f16_said = false;
+                            if (!f16_said) {
+                                f16_said = true;
+                                int ncov = 0, ntot = 0;
+                                for (const auto& f : lay.fmt) {
+                                    ++ntot;
+                                    if (!f.had_gu && !f.had_d && fused::native_supported(f.gu_type, f.d_type)) ++ncov;
+                                }
+                                std::fprintf(stderr, "strata: prompt experts on the FP16 WMMA pair kernels: %d of %d layers\n",
+                                             ncov, ntot);
+                            }
+                        }
                         if (static bool said = false; !said) {
                             said = true;
                             std::fprintf(stderr, "strata: prompt experts on the fused int8 kernels (STRATA_PF_FUSED=1, "

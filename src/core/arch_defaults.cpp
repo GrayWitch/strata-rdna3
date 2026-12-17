@@ -81,6 +81,7 @@ std::vector<std::pair<std::string, std::string>> gfx1100_default_env(const char*
         {"STRATA_PF_NO_GATED", "1"}, {"STRATA_PF_PAD", "1"}, {"STRATA_QFUSE", "1"}, {"STRATA_QSA_ROWS", "1"},
         {"STRATA_RDNA_Q6K", "1"}, {"STRATA_ROUTE_PUBLISH", "1"}, {"STRATA_ROUTE_TAIL_SKIP", "0"}, {"STRATA_STAGER_RING", "64"},
         {"STRATA_TOPK_SPLIT_MIN", "98304"}, {"STRATA_VERIFY_QDEDUP", "1"}, {"STRATA_WAIT_FUSE", "1"},
+        {"STRATA_GFX1100_KV_FAST", "1"}, {"STRATA_DF_PLE", "1"}, {"STRATA_GFX1100_IQ_AUTO", "1"}, {"STRATA_GFX1100_GU_FAST", "1"},
     };
     if (tensor_parallel && n_devices >= 2) {   // tier B: the TP pair
         // [claude] derive-20261129 G1 (results/derive-20261129/build/notes.md): STRATA_REFILL_HEAD_TP_MIN is the first length
@@ -128,11 +129,17 @@ std::vector<std::pair<std::string, std::string>> gfx1100_default_env(const char*
         // nothing staged STRATA_PREFILL_EQUAL also evens out a short last chunk (17,701 = 8192 + 8192 + 1317 -> 3 x ~5.9K:
         // 2,748 -> 2,470 ms; 10,561 1,697 -> 1,409; 35,517 5,212 -> 4,900).
         const std::vector<std::pair<std::string, std::string>> c = {
-            {"STRATA_ADAPT_OVERLAP", "1"}, {"STRATA_PREFILL_STREAM_MIN", "1"}, {"STRATA_PREFILL_EQUAL", "1"},
+#if !defined(_WIN32)
+            {"STRATA_ADAPT_OVERLAP", "1"},
+#endif
+            {"STRATA_PREFILL_STREAM_MIN", "1"}, {"STRATA_PREFILL_EQUAL", "1"},
         };
 #else
         const std::vector<std::pair<std::string, std::string>> c = {
-            {"STRATA_ADAPT_OVERLAP", "1"}, {"STRATA_PREFILL_CPU_SHARE", "0.6"}, {"STRATA_PREFILL_EQUAL", "1"},
+#if !defined(_WIN32)
+            {"STRATA_ADAPT_OVERLAP", "1"},
+#endif
+            {"STRATA_PREFILL_CPU_SHARE", "0.6"}, {"STRATA_PREFILL_EQUAL", "1"},
         };
 #endif
         t.insert(t.end(), c.begin(), c.end());
