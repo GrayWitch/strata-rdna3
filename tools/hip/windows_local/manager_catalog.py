@@ -21,9 +21,10 @@ class Model:
 _KNOWN = {
     "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0": (0, "GSQ", "IQ3_XXS  ·  Q8_0", "jade"),
     "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0": (1, "Swift", "IQ3_S  ·  Q8_0", "indigo"),
-    "Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL": (2, "Unsloth XL", "Q4_K_XL  ·  IQ4_NL", "blue"),
-    "Qwen4-35B-A3B-UD-IQ4_XS-IQ4_NL": (3, "Unsloth IQ4", "IQ4_XS  ·  IQ4_NL", "amber"),
-    "Qwen4-35B-A3B-GSQ-RCO-abliterated-Q8_0": (4, "GSQ Abliterated", "Q8_0", "rose"),
+    "Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0": (2, "GSQ Q4_K_S", "Q4_K_S  ·  Q8_0", "teal"),
+    "Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL": (3, "Unsloth XL", "Q4_K_XL  ·  IQ4_NL", "blue"),
+    "Qwen4-35B-A3B-UD-IQ4_XS-IQ4_NL": (4, "Unsloth IQ4", "IQ4_XS  ·  IQ4_NL", "amber"),
+    "Qwen4-35B-A3B-GSQ-RCO-abliterated-Q8_0": (5, "GSQ Abliterated", "IQ3_XXS  ·  Q8_0", "rose"),
 }
 _FAMILY = "Qwen4-35B-A3B"
 _QUANT = re.compile(r"(?<![A-Za-z0-9])(?:Q\d(?:_[A-Z0-9]+)*|IQ\d(?:_[A-Z0-9]+)*)(?![A-Za-z0-9])")

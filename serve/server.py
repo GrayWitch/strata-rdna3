@@ -4250,6 +4250,8 @@ class Service:
         value = req.get("reasoning_budget_tokens")
         if value is None:                                # a null does not hide the other name
             value = req.get("thinking_budget_tokens")
+        if value is None:                                # Qwen / DashScope top-level thinking_budget
+            value = req.get("thinking_budget")
         if value is None:
             value = self.reasoning_budget_tokens
             if not value and self.family == "deepseek41" and not self.reasoning_budget_configured:
@@ -4606,13 +4608,19 @@ class Service:
             if api == "openai":
                 ctk = req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else {}
                 if req.get("reasoning_effort") in (None, "") and not req.get("reasoning") and \
+                        req.get("enable_thinking") is not False and req.get("thinking_budget") is None and \
                         "enable_thinking" not in ctk and "reasoning_effort" not in ctk:
                     req["reasoning_effort"] = effort
-            elif not req.get("thinking") and not req.get("output_config"):
-                if effort == "none":
-                    req["thinking"] = {"type": "disabled"}
-                else:
-                    req["output_config"] = {"effort": effort}
+            else:
+                th = req.get("thinking")
+                oc = req.get("output_config") if isinstance(req.get("output_config"), dict) else {}
+                has_effort = bool(oc.get("effort"))
+                has_explicit_think = isinstance(th, dict) and (th.get("type") == "disabled" or bool(th.get("budget_tokens")))
+                if not has_effort and not has_explicit_think:
+                    if effort == "none":
+                        req["thinking"] = {"type": "disabled"}
+                    else:
+                        req["output_config"] = {**oc, "effort": effort}
         return req
 
     def start_telemetry(self):
@@ -6817,8 +6825,24 @@ def make_handler(svc: Service):
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     loaded = svc.loaded()
-                    model = {"id": svc.model, "object": "model", "status": {"value": "loaded"},
-                             "meta": {"n_ctx": svc.reported_ctx()},
+                    ctx_len = svc.reported_ctx()
+                    effort_levels = ["off", "low", "high", "xhigh"] if svc.family == "qwen4" else ["none", "low", "medium", "high"]
+                    model = {"id": svc.model, "object": "model", "owned_by": "strata-rdna3",
+                             "status": {"value": "loaded"},
+                             "context_length": ctx_len,
+                             "max_context_length": ctx_len,
+                             "meta": {"n_ctx": ctx_len},
+                             "capabilities": {
+                                 "reasoning": True,
+                                 "thinking": True,
+                                 "vision": svc.vision is not None,
+                                 "tool_use": True,
+                                 "effort_levels": effort_levels,
+                             },
+                             "supported_parameters": [
+                                 "reasoning", "reasoning_effort", "enable_thinking", "thinking_budget",
+                                 "thinking", "output_config", "tools", "tool_choice",
+                             ],
                              "architecture": {"input_modalities": ["text", "image"] if svc.vision is not None else ["text"],
                                               "output_modalities": ["text"]}}
                     if not loaded and (svc.idle_unload_s or getattr(svc.engine, "unloaded", False)):

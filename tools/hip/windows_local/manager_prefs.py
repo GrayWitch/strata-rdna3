@@ -5,14 +5,17 @@ import os
 import tempfile
 from pathlib import Path
 
-_CONTEXTS = {"32K", "64K", "96K", "104K", "128K", "256K"}
-_SPECS = {"1", "2", "3", "4"}
+_CONTEXTS = {"32K", "64K", "96K", "104K", "128K", "256K", "512K"}
+_SPECS = {"1", "2", "3", "4", "6", "8"}
 _EFFORTS = {"high", "xhigh"}
+_DRAFTERS = {"dflash2", "mtp", "off"}
+_PREFILLS = {2048, 4096, 6144, 8192}
 _FIELDS = {"model", "ctx", "spec", "effort", "fast_iq3"}
+_OPT_FIELDS = {"drafter", "prefill", "suffix_draft", "vision"}
 
 
 def _validate(values, model_keys=None):
-    if not isinstance(values, dict) or set(values) != _FIELDS:
+    if not isinstance(values, dict) or not _FIELDS.issubset(values) or not set(values).issubset(_FIELDS | _OPT_FIELDS):
         return None
     model = values["model"]
     if not isinstance(model, str) or not model or (model_keys is not None and model not in model_keys):
@@ -27,7 +30,16 @@ def _validate(values, model_keys=None):
         or type(values["fast_iq3"]) is not bool
     ):
         return None
-    return {key: values[key] for key in ("model", "ctx", "spec", "effort", "fast_iq3")}
+    out = {key: values[key] for key in ("model", "ctx", "spec", "effort", "fast_iq3")}
+    drafter = values.get("drafter", "dflash2")
+    out["drafter"] = drafter if isinstance(drafter, str) and drafter in _DRAFTERS else "dflash2"
+    prefill = values.get("prefill", 6144)
+    out["prefill"] = int(prefill) if isinstance(prefill, int) and prefill in _PREFILLS else 6144
+    sf = values.get("suffix_draft", 3)
+    out["suffix_draft"] = int(sf) if isinstance(sf, int) and 0 <= sf <= 8 else 3
+    vis = values.get("vision", True)
+    out["vision"] = bool(vis) if isinstance(vis, bool) else True
+    return out
 
 
 def load_preferences(root, model_keys):

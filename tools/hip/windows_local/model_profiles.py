@@ -10,27 +10,20 @@ from pathlib import Path
 # These signatures and launch settings are copied from the four measured entries in
 # core.py. The signature covers the 40 (layer, gate/up type, down type) index rows.
 _PROFILES = (
-    # Exact validated 40-layer sequence from the mixed Q2_K/Q3_K, Q4_K,
-    # IQ4_XS pack. Keep this exact signature so other profiles sharing some
-    # of the supported type pairs cannot be selected accidentally.
+    # Unified gfx1100 engine (bin/strata.exe): all verified RDNA3 Windows HIP
+    # defaults (kernel PCIe mode, pin-by-need, FP16 WMMA prefill, 16-lane IQ/IQ4_XS
+    # down, fused GU, Q4_K s27 down, 1-GPU fresh_n zero-doorbell, CU-aware grids,
+    # KV_FAST, DF_PLE, no WDDM adapt-overlap stall) are enabled automatically in C++.
     ("b0202d51f0132b0d2e1f67508127c7b617622d8e6a4e1a4bb9de91033601df81",
-     "gsq_k", "auto", "bin/kquants/strata.exe", {}, {"Q8_0"}),
+     "gsq_k", "auto", "bin/strata.exe", {}, {"Q8_0"}),
     ("a6689fbeb610b0485a81e2ba9deca96cb0368af702270d568018255da3afbe96",
-     "gsq", "10240", "bin/strata.exe",
-     {"STRATA_GFX1100_IQ_AUTO": "1", "STRATA_GFX1100_KV_FAST": "1",
-      "STRATA_GFX1100_GU_FAST": "1", "STRATA_DF_PLE": "1"}, {"Q8_0", "BF16"}),
+     "gsq", "10240", "bin/strata.exe", {}, {"Q8_0", "BF16"}),
     ("6da9f92f1423af397e80a01e7dcad87953c7b63cbf2c9e92b0d8d3e8659880fd",
-     "swift", "9213", "bin/strata.exe",
-     {"STRATA_GFX1100_IQ_AUTO": "1", "STRATA_GFX1100_KV_FAST": "1",
-      "STRATA_GFX1100_PF_TILE": "5", "STRATA_DF_PLE": "1"}, {"Q8_0", "BF16"}),
+     "swift", "auto", "bin/strata.exe", {}, {"Q8_0", "BF16"}),
     ("40ca14b7138ca435d51c81bf6b5f083c51107ebac833d839744ebed1da2d59b3",
-     "iq4", "7000", "bin/ud4/strata.exe",
-     {"STRATA_GFX1100_KV_FAST": "1", "STRATA_DF_PLE": "1",
-      "STRATA_ADAPT_OVERLAP": "0", "STRATA_GFX1100_UD4": "2"}, {"IQ4_NL"}),
+     "iq4", "auto", "bin/strata.exe", {}, {"IQ4_NL"}),
     ("f171c88ec43cc96a9cbcdd3b1c5d68cba7732cc2cf63263c449dcaa97c1002ad",
-     "xl", "4800", "bin/ud4/strata.exe",
-     {"STRATA_GFX1100_KV_FAST": "1", "STRATA_DF_PLE": "1",
-      "STRATA_ADAPT_OVERLAP": "0", "STRATA_Q4F_BLOCKS": "256"}, {"IQ4_NL"}),
+     "xl", "auto", "bin/strata.exe", {}, {"IQ4_NL"}),
 )
 _PLE_SHAPE = [128, 160003584]
 _EXPERT_NAMES = ("ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight")

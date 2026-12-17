@@ -200,11 +200,13 @@ def thinking_enabled(kwargs: dict) -> bool:
 
 
 def budget_effort(tokens) -> dict:
-    """Anthropic's thinking budget (budget_tokens) -> a level: under 2K low, under 8K medium, else high."""
+    """Anthropic's thinking budget (budget_tokens) -> a level: under 2K low, under 8K medium, under 24K high, else xhigh (Qwen4)."""
     try:
         n = int(tokens)
     except (TypeError, ValueError):
         return {}
+    if _FAMILY == "qwen4":
+        return {"reasoning_effort": "low" if n < 2048 else "high" if n < 24576 else "xhigh"}
     return {"reasoning_effort": "low" if n < 2048 else "medium" if n < 8192 else EFFORT["high"]}
 
 
@@ -600,6 +602,15 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     given = req.get("reasoning_effort")
     # `false` is a level (thinking off, effort_kwargs): an `or` between the two fields dropped it
     kwargs.update(effort_kwargs(given if given is not None and given != "" else reasoning.get("effort")))
+    # Qwen / DashScope top-level thinking controls: "enable_thinking": bool, "thinking_budget": int
+    if req.get("enable_thinking") is False:
+        kwargs = {"enable_thinking": False}
+    elif req.get("thinking_budget") is not None and req.get("reasoning_budget_tokens") is None:
+        tb = req.get("thinking_budget")
+        if isinstance(tb, int) and not isinstance(tb, bool) and tb > 0:
+            req["reasoning_budget_tokens"] = tb
+            if "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
+                kwargs.update(budget_effort(tb))
     # the vLLM / llama.cpp convention: {"chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "low"}}
     for k, v in (req.get("chat_template_kwargs") or {}).items():
         if k == "enable_thinking" and not v:

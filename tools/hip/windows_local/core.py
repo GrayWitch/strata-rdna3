@@ -45,6 +45,20 @@ def add(main,ple):
  log('导入完成：'+name)
  return name
 
+def prefill_4096_memory_available():
+ try:
+  if os.name!='nt':return True
+  import ctypes
+  class MEMORYSTATUSEX(ctypes.Structure):
+   _fields_=[('dwLength',ctypes.c_ulong),('dwMemoryLoad',ctypes.c_ulong),
+             ('ullTotalPhys',ctypes.c_ulonglong),('ullAvailPhys',ctypes.c_ulonglong),
+             ('ullTotalPageFile',ctypes.c_ulonglong),('ullAvailPageFile',ctypes.c_ulonglong),
+             ('ullTotalVirtual',ctypes.c_ulonglong),('ullAvailVirtual',ctypes.c_ulonglong),
+             ('ullAvailExtendedVirtual',ctypes.c_ulonglong)]
+  m=MEMORYSTATUSEX();m.dwLength=ctypes.sizeof(m)
+  return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))) and m.ullAvailPhys>=16*2**30 and m.ullAvailPageFile>=24*2**30
+ except (OSError,AttributeError,ImportError,ValueError):return False
+
 def fast_memory_available():
  try:
   if os.name!='nt':return False
@@ -59,7 +73,7 @@ def fast_memory_available():
   return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))) and m.ullAvailPhys>=22*2**30 and m.ullAvailPageFile>=int(29.5*2**30)
  except (OSError,AttributeError,ImportError,ValueError):return False
 
-def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True):
+def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True,drafter='auto',prefill_override=None,suffix_draft=3,vision=True):
  saved_path=sys.path[:]
  _pcie_apply=None
  _local_auto=None
@@ -103,7 +117,12 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  gpu_mib=device.get('gpu_mib') if device and device.get('supported') else None
  selected,reason=select_profile(native,pack,ple,mtp,GGUFFile,gpu_mib)
  if selected and not (ROOT/selected['exe']).is_file():reason='专用引擎不存在：'+selected['exe'];selected=None
- prefill=2048
+ if prefill_override is not None and int(prefill_override) in (2048,4096,6144,8192):
+  prefill=int(prefill_override)
+  reason+=f'；手动指定 {prefill} prefill'
+ else:
+  prefill=6144 if (os.environ.get('STRATA_LOCAL_PREFILL_2048')!='1' and prefill_4096_memory_available()) else 2048
+  if prefill==6144:reason+='；统一 RDNA3 AVX-512 引擎自动启用 6144 prefill'
  if os.environ.get('STRATA_LOCAL_IQ3_PREFILL_4096')=='1':
   rejected=[]
   if not selected or selected.get('id') not in {'gsq','swift'}:rejected.append('需要已验证的 gsq 或 swift profile')
@@ -129,10 +148,35 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
    reason+='；已按显式环境变量为 XL 启用 8192 prefill（PLE=IQ4_NL，ctx=262144，spec=4）'
   elif not rejected and effort=='xhigh':candidate_xl=True
  cache=selected['cache'] if selected else 'auto'
- args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(int(spec)),'--spec-min-p','0.5','--mtp-q4','proj']
- if selected:args+=['--suffix-draft','0'];exe=ROOT/selected['exe'];cwd=exe.parent;env=dict(selected.get('env',{}))
+ if selected and selected.get('id')=='swift' and int(ctx)<=131072:
+  cache='10240'
+  reason+='；128K 自动全驻留 10240 零门铃'
+ df2_pack=ROOT/'dflash2/qwen4-35b-a3b-dflash2.pack'
+ drafter_req=str(drafter or 'auto').strip().lower()
+ if drafter_req=='off':
+  use_df2=False;drafting_mode='off';eff_spec=1
+  reason+='；已关闭投机草稿（--spec 1）'
+ elif drafter_req=='mtp' or (drafter_req=='auto' and os.environ.get('STRATA_LOCAL_MTP')=='1'):
+  use_df2=False;drafting_mode='mtp';eff_spec=max(1,min(4,int(spec)))
+  reason+=f'；使用传统 MTP 草稿（spec={eff_spec}）'
+ else:
+  use_df2=df2_pack.is_file() and int(spec)>=2
+  drafting_mode='dflash2' if use_df2 else 'mtp'
+  eff_spec=(8 if int(spec)==4 else max(2,min(8,int(spec)))) if use_df2 else int(spec)
+ sf_val=max(0,int(suffix_draft)) if eff_spec>=2 else 0
+ if use_df2:
+  paths.pop('--mtp-draft-vocab',None)
+  reason+=f'；自动启用 DFlash2 草稿（spec={eff_spec}，原位全词表头，suffix-draft={sf_val}）'
+ args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(eff_spec)]
+ if use_df2:args+=['--draft-conf','0.35','--suffix-draft',str(sf_val)]
+ elif drafting_mode=='off':args+=['--suffix-draft','0']
+ else:args+=['--spec-min-p','0.5','--mtp-q4','proj','--suffix-draft',str(sf_val)]
+ if selected:exe=ROOT/selected['exe'];cwd=exe.parent;env=dict(selected.get('env',{}))
  else:exe=ROOT/'bin/strata.exe';cwd=ROOT/'bin';env={}
- for p in [*paths.values(),pack/'tokenizer/tokenizer.json',pack/'native_experts.txt',mtp/'experts.bin',exe]:
+ req_files=[*paths.values(),pack/'tokenizer/tokenizer.json',pack/'native_experts.txt',exe]
+ if use_df2:req_files.append(df2_pack)
+ elif drafting_mode=='mtp':req_files.append(mtp/'experts.bin')
+ for p in req_files:
   if not p.exists():raise FileNotFoundError(str(p))
  env['STRATA_ARENA_PIN_GIB']='8'
  cache_suffix=f'-pf{prefill}' if prefill!=2048 else ''
@@ -140,9 +184,20 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
   args+=['--pcie-mode','kernel']
   cache_suffix+='-kernel'
   reason+='；已按显式环境变量为 XL 8192 prefill 启用专家加速（--pcie-mode kernel）'
+ vision_exe=ROOT/'bin/strata-vision.exe'
+ vision_mmproj=ROOT/'vision/mmproj-Qwen4-35B-A3B-BF16.gguf'
+ use_vision=bool(vision) and os.environ.get('STRATA_LOCAL_VISION')!='0' and vision_exe.is_file() and vision_mmproj.is_file()
+ if use_vision:
+  args+=['--vision']
+  reason+='；启用 CPU 视觉识图（9800X3D AVX-512，零显存占用）'
  cache_root=ROOT/('cache'+cache_suffix)
  pin_root=ROOT/('pins'+cache_suffix)
- cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting='mtp',cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ aliases=[a for a in ('qwen4-35b-a3b','qwen4') if a.lower()!=info['name'].lower()]
+ cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],aliases=aliases,arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting=drafting_mode,cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ if use_df2:cfg['dflash2']={'pack':str(df2_pack),'family':'qwen4','tap':'block-input'}
+ elif drafting_mode=='off':cfg['mtp']=False
+ if use_vision:
+  cfg['vision']={'exe':str(vision_exe),'mmproj':str(vision_mmproj),'model':str(native),'gpu':False,'threads':8,'max_tokens':512}
  if candidate_xl and _pcie_apply:
   candidate=dict(cfg);candidate['args']=list(args);candidate['args'][candidate['args'].index('--prefill')+1]='8192'
   candidate['cache_dir']=str(ROOT/'cache-pf8192'/key);candidate['pin_dir']=str(ROOT/'pins-pf8192'/key)
@@ -152,8 +207,8 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
    if fast_memory_available():
     hit['profile_reason']+='；自动选择 XL 8192 prefill（PCIe kernel 命中，内存余量通过）'
     return hit
-   reason+='；XL 8192 自动候选命中 PCIe kernel，但可用物理内存或提交空间不足，回退到 2048 prefill'
-  else:reason+='；XL 8192 自动候选没有命中 PCIe kernel 记录，回退到 2048 prefill'
+   reason+=f'；XL 8192 自动候选命中 PCIe kernel，但可用物理内存或提交空间不足，回退到 {prefill} prefill'
+  else:reason+=f'；XL 8192 自动候选没有命中 PCIe kernel 记录，回退到 {prefill} prefill'
   cfg['profile_reason']=reason
  cfg=_pcie_apply(ROOT,cfg) if _pcie_apply else cfg
  # Explicit launch flags and previous PCIe wins always take precedence. Never benchmark on startup.

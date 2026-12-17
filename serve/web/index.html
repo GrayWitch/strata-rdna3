@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
 <link rel="stylesheet" href="web/app.css">
+<link rel="stylesheet" href="web/hub.css">
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
@@ -19,8 +20,10 @@
 </head>
 <body>
 <header class="st-header">
-  <span class="st-header__brand">Strata</span>
+  <span class="st-brand-wrap"><span class="st-header__brand">Strata</span><span class="st-brand-tag">RDNA3</span></span>
   <nav class="st-tabs" role="tablist" aria-label="页面">
+    <button class="st-tab" role="tab" id="tab-btn-models" aria-controls="view-models" aria-selected="false" data-tab="models">
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg>模型</button>
     <button class="st-tab" role="tab" id="tab-btn-chat" aria-controls="view-chat" aria-selected="true" data-tab="chat">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg>聊天</button>
     <button class="st-tab" role="tab" id="tab-btn-images" aria-controls="view-images" aria-selected="false" data-tab="images" hidden>
@@ -31,13 +34,171 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg>关于</button>
   </nav>
   <span class="st-header__spacer"></span>
+  <button type="button" class="hub-model-chip" id="hub-model-chip" title="切换到模型控制中心">未加载模型</button>
   <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
     <span class="st-pill__dot"></span><span id="pill-text">正在连接…</span></span>
+  <button class="st-btn st-btn--icon" id="hub-quick-stop" title="停止当前模型并释放显存" aria-label="停止模型" hidden>
+    <svg class="st-icon"><use href="web/sprite.svg#i-stop"/></svg></button>
   <button class="st-btn st-btn--icon" id="theme-btn" title="明暗模式" aria-label="切换明暗模式">
     <svg class="st-icon"><use id="theme-icon" href="web/sprite.svg#i-moon"/></svg></button>
 </header>
 
 <main>
+  <!-- ============================ Models Control Center ============================ -->
+  <section class="view view--models" id="view-models" role="tabpanel" aria-labelledby="tab-btn-models" hidden>
+    <div class="hub-page">
+      <div class="st-card hub-hero">
+        <div class="hub-hero__top">
+          <div class="hub-hero__ident">
+            <div class="hub-hero__eyebrow">
+              <span class="st-badge" id="hub-hero-badge">未启动</span>
+              <span class="mcard__tag mcard__tag--accent" id="hub-hero-profile">统一 AVX-512 RDNA3 引擎</span>
+              <span class="mcard__tag" id="hub-hero-detail">选择下方模型开始</span>
+            </div>
+            <h1 class="hub-hero__title" id="hub-hero-title">Strata 本地模型控制台</h1>
+            <div class="hub-hero__sub" id="hub-hero-sub">直接在网页端选择模型、切换上下文与 DFlash2 加速、导入原始 GGUF，并实时监控显存与吞吐。</div>
+          </div>
+          <div class="hub-hero__actions">
+            <button type="button" class="st-btn st-btn--primary" id="hub-start-btn">
+              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-bolt"/></svg><span id="hub-start-label">启动模型</span></button>
+            <button type="button" class="st-btn st-btn--secondary" id="hub-chat-btn" hidden>
+              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg>进入聊天</button>
+            <button type="button" class="st-btn st-btn--danger" id="hub-stop-btn" hidden>
+              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-stop"/></svg>停止释放显存</button>
+            <button type="button" class="st-btn st-btn--secondary" id="hub-import-btn">
+              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-download"/></svg>导入 GGUF</button>
+            <button type="button" class="st-btn st-btn--secondary" id="hub-guide-btn" title="看不懂参数含义？点这里查看通俗说明">
+              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg>参数说明</button>
+          </div>
+        </div>
+
+        <div class="hub-presets-wrap">
+          <div class="hub-ctrl__head">
+            <span>一键场景模板（不懂参数直接选场景即可）</span>
+            <span class="hub-ctrl__hint" id="hub-preset-status">点击卡片自动匹配最优上下文与加速参数</span>
+          </div>
+          <div class="hub-presets" id="hub-presets" role="radiogroup" aria-label="场景配置模板"></div>
+        </div>
+
+        <details class="st-collapse hub-adv" id="hub-adv">
+          <summary>
+            <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg>
+            <span>高级参数微调</span>
+            <span class="muted small hub-adv__sum" id="hub-adv-sum">128K · DFlash2 · 6144 · xhigh</span>
+            <svg class="st-icon st-icon--sm st-chev"><use href="web/sprite.svg#i-chevron"/></svg>
+          </summary>
+          <div class="st-collapse__body">
+            <div class="hub-controls">
+              <div class="hub-ctrl hub-ctrl--wide">
+                <div class="hub-ctrl__head">
+                  <span>上下文长度（模型一次能“记住”的对话与文档总字数）</span>
+                  <span class="hub-ctrl__hint" id="hub-ctx-hint">全程使用无损 INT8 记忆缓存，数字越大越吃内存</span>
+                </div>
+                <p class="hub-ctrl__desc">数值越大，单次能丢给模型的文章/代码越多，但占用系统内存也越多。日常聊天与写代码选 <strong>128K（约 8–10 万汉字）</strong> 最顺手；读整本资料或大仓库选 <strong>256K（约 18 万字）</strong>。</p>
+                <div class="hub-seg hub-seg--ctx" id="hub-ctx-seg" role="radiogroup" aria-label="上下文长度">
+                  <button type="button" role="radio" data-v="32K" title="约 2 万汉字，最省内存"><span>32K</span><small>≈2万字</small></button>
+                  <button type="button" role="radio" data-v="64K" title="约 4.5 万汉字，轻量多开"><span>64K</span><small>≈4.5万字</small></button>
+                  <button type="button" role="radio" data-v="96K" title="约 6.5 万汉字"><span>96K</span><small>≈6.5万字</small></button>
+                  <button type="button" role="radio" data-v="104K" title="约 7.5 万汉字"><span>104K</span><small>≈7.5万字</small></button>
+                  <button type="button" role="radio" data-v="128K" title="约 9 万汉字，日常与代码推荐"><span>128K <em class="hub-inline-badge">常用</em></span><small>≈9万字</small></button>
+                  <button type="button" role="radio" data-v="256K" title="约 18 万汉字，长文档/代码库"><span>256K</span><small>≈18万字</small></button>
+                  <button type="button" role="radio" data-v="512K" title="约 36 万汉字，仅 GSQ 实测满分"><span>512K</span><small>≈36万字</small></button>
+                </div>
+              </div>
+
+              <div class="hub-ctrl">
+                <div class="hub-ctrl__head">
+                  <span>生成加速方式（投机草稿）</span>
+                  <span class="hub-ctrl__hint" id="hub-drafter-hint">零智商损失，强烈建议保持 DFlash2</span>
+                </div>
+                <p class="hub-ctrl__desc">类似“输入法自动联想”：小助手先猜后面几个词，主模型一次核对放行，<strong>完全不影响回答质量</strong>。DFlash2 更快且反而更省显存。</p>
+                <div class="hub-seg" id="hub-drafter-seg" role="radiogroup" aria-label="投机草稿">
+                  <button type="button" role="radio" data-v="dflash2" data-badge="推荐" title="一次最多猜 8 个词，读长文与写代码都最快且更省显存">DFlash2 极速</button>
+                  <button type="button" role="radio" data-v="mtp" title="模型自带传统草稿层，一次最多猜 4 个词">MTP 传统</button>
+                  <button type="button" role="radio" data-v="off" title="逐字生成，最保守但速度较慢">关闭</button>
+                </div>
+              </div>
+
+              <div class="hub-ctrl">
+                <div class="hub-ctrl__head">
+                  <span>长文读取分块（Prefill）</span>
+                  <span class="hub-ctrl__hint">影响贴入长文档时的等待时间</span>
+                </div>
+                <p class="hub-ctrl__desc">读长文章时每次“一口处理多少字”。越大读长文越快，但更吃内存；<strong>6144</strong> 是速度与稳定性的最佳平衡点，内存紧张或边玩游戏时选 <strong>2048</strong>。</p>
+                <div class="hub-seg" id="hub-prefill-seg" role="radiogroup" aria-label="Prefill 分块">
+                  <button type="button" role="radio" data-v="6144" data-badge="推荐" title="Windows 零警告最稳最快的平衡档">6144 均衡</button>
+                  <button type="button" role="radio" data-v="8192" title="读长文略快，但 256K 大模型更吃提交内存">8192 极速</button>
+                  <button type="button" role="radio" data-v="4096" title="中等内存占用">4096</button>
+                  <button type="button" role="radio" data-v="2048" title="最省内存，适合后台多开软件">2048 省内存</button>
+                </div>
+              </div>
+
+              <div class="hub-ctrl hub-ctrl--wide">
+                <div class="hub-ctrl__head">
+                  <span>思考深度、重复片段加速与视觉识图</span>
+                  <span class="hub-ctrl__hint">默认保留满血思考；视觉识图运行在 CPU，不占显卡专家显存</span>
+                </div>
+                <p class="hub-ctrl__desc"><strong>xhigh</strong> 推演最严谨；<strong>high</strong> 更快给结论。开启<strong>视觉识图</strong>后可直接拖图片/截图对话（由 9800X3D CPU 编码，对纯文本速度几乎零影响）。</p>
+                <div class="hub-inline-row">
+                  <div class="hub-seg" id="hub-effort-seg" role="radiogroup" aria-label="思考强度">
+                    <button type="button" role="radio" data-v="xhigh" data-badge="推荐" title="完整深度思考，推理与编程质量最高">xhigh · 深度完整思考</button>
+                    <button type="button" role="radio" data-v="high" title="标准思考深度，更快给出结论">high · 标准精炼思考</button>
+                  </div>
+                  <label class="hub-switch-chip" title="写代码、改文档、提取表格时自动匹配上下文中重复片段进一步提速，零质量损失">
+                    <span>重复内容加速</span>
+                    <button type="button" class="st-toggle" id="hub-suffix-toggle" role="switch" aria-checked="true" aria-label="后缀草稿"></button>
+                  </label>
+                  <label class="hub-switch-chip" id="hub-vision-wrap" title="启用后可在聊天框拖入图片或在 API 中发送图片，使用 CPU 编码几乎零显存占用">
+                    <span id="hub-vision-label">视觉识图（CPU 零显存）</span>
+                    <button type="button" class="st-toggle" id="hub-vision-toggle" role="switch" aria-checked="true" aria-label="视觉识图"></button>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="hub-advice" id="hub-advice" data-tone="ok">
+          <div class="hub-advice__left">
+            <span id="hub-advice-text">正在检测本机 RDNA3 显存与内存状态…</span>
+            <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="hub-advice-act" hidden></button>
+          </div>
+          <div class="hub-hw-pills" id="hub-hw-pills"></div>
+        </div>
+      </div>
+
+      <div class="hub-sec-head">
+        <div class="hub-sec-head__left">
+          <span class="card-title">本地模型库</span>
+          <span class="muted small" id="hub-model-count"></span>
+        </div>
+        <div class="hub-sec-head__right">
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="hub-refresh-btn">
+            <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-refresh"/></svg>刷新列表</button>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="hub-open-models-btn">打开模型目录</button>
+        </div>
+      </div>
+
+      <div class="hub-grid" id="hub-model-grid"></div>
+
+      <details class="st-collapse hub-console" id="hub-console">
+        <summary>
+          <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg>
+          <span>实时引擎日志</span>
+          <span class="muted small" id="hub-console-meta">等待启动</span>
+          <span class="hub-console__tools">
+            <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="hub-log-copy">复制</button>
+            <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="hub-log-clear">清空</button>
+            <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="hub-log-folder">日志目录</button>
+          </span>
+          <svg class="st-icon st-icon--sm st-chev"><use href="web/sprite.svg#i-chevron"/></svg>
+        </summary>
+        <div class="st-collapse__body">
+          <pre class="hub-console__pre" id="hub-console-pre">等待引擎日志输出…</pre>
+        </div>
+      </details>
+    </div>
+  </section>
   <!-- ============================ Chat ============================ -->
   <section class="view view--chat" id="view-chat" role="tabpanel" aria-labelledby="tab-btn-chat">
     <div class="chat-scroll" id="chat-scroll">
@@ -45,6 +206,13 @@
         <div class="chat-empty" id="chat-empty">
           <div class="chat-empty__title">有什么想问的？</div>
           <div class="chat-empty__sub" id="chat-empty-sub">模型在本机运行。</div>
+          <div class="chat-quick" id="chat-quick" hidden>
+            <div class="muted small" id="chat-quick-msg">当前尚未启动模型。可以直接一键启动上次使用的模型，或前往模型库挑选。</div>
+            <div class="chat-quick__actions">
+              <button type="button" class="st-btn st-btn--primary st-btn--sm" id="chat-quick-start">一键启动模型</button>
+              <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="chat-quick-models">前往模型库</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -110,6 +278,14 @@
         </div>
         <div class="state-card__row"><span id="state-label">等待请求</span><span class="muted" id="state-detail"></span></div>
         <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
+      </div>
+
+      <div class="st-card rdna3-strip" id="rdna3-strip">
+        <div class="req-head">
+          <span class="card-title">RDNA3 引擎与系统遥测</span>
+          <span class="muted small" id="rdna3-strip-sub">等待模型启动</span>
+        </div>
+        <div class="rdna3-grid" id="rdna3-grid"></div>
       </div>
 
       <div class="metrics" id="metrics">
@@ -196,6 +372,15 @@
         <p class="muted small">对话、设置和密钥只保存在本浏览器中。
           <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata 项目主页</a></p>
       </div>
+      <div class="st-card" id="hub-admin-card">
+        <span class="card-title">网页控制台管理</span>
+        <p class="muted small">本控制中心常驻在 <code id="hub-admin-url">http://127.0.0.1:18993</code>，切换或停止模型不会中断网页访问。</p>
+        <div class="hub-admin-actions">
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="about-open-models">打开模型目录</button>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="about-open-logs">打开日志目录</button>
+          <button type="button" class="st-btn st-btn--danger st-btn--sm" id="about-shutdown-hub">停止并退出 Strata 后台</button>
+        </div>
+      </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><span class="card-title">模型设置</span><span class="muted small" id="cfg-file"></span></div>
         <p class="muted small">设置对所有客户端生效，留空使用默认值。重启模型后生效。</p>
@@ -257,7 +442,81 @@
   </div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
+<!-- ============================ Beginner Guide Modal ============================ -->
+<div class="hub-modal-wrap" id="guide-modal" hidden>
+  <div class="st-card hub-modal hub-modal--wide" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+    <div class="hub-modal__head">
+      <span class="card-title" id="guide-modal-title">小白参数小百科 · 选模型与调参指南</span>
+      <button type="button" class="st-btn st-btn--icon" id="guide-close" aria-label="关闭">
+        <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button>
+    </div>
+    <p class="muted small" style="margin:0">完全不需要背术语！日常直接点页面上的「一键场景模板」即可；如果想了解各项含义，看下面大白话对照表：</p>
+    <div class="guide-grid">
+      <div class="guide-item">
+        <strong>① 我该选哪个模型？</strong>
+        <p><b>GSQ</b>：最全能主力，省显存、支持 512K 超长文档。<br>
+           <b>Swift</b>：生成速度最快（~300 字/秒），高频聊天极爽。<br>
+           <b>GSQ Q4_K_S / Unsloth XL</b>：4-bit 更高精度，适合复杂编程与严谨写作。</p>
+      </div>
+      <div class="guide-item">
+        <strong>② 上下文长度（32K ~ 512K）</strong>
+        <p>决定一次能塞给模型多少文字和聊天记录。按中文粗算：<b>64K ≈ 4.5 万字</b>、<b>128K ≈ 9 万字</b>、<b>256K ≈ 18 万字</b>、<b>512K ≈ 36 万字</b>。不用设过大，够用最省内存。</p>
+      </div>
+      <div class="guide-item">
+        <strong>③ 预填充（Prefill）是什么？</strong>
+        <p>就是“模型把你发给它的文章读完”的速度。短问题只发几十字时速度数字看着低很正常；发几万字长文档时，会跑满显卡矩阵核，飙到 <b>4,500–5,100 tok/s</b>（25 秒读完 12 万字）。</p>
+      </div>
+      <div class="guide-item">
+        <strong>④ 投机草稿（DFlash2 / MTP）</strong>
+        <p>像输入法联想一样，先猜后面的词再由主模型一次核对，<b>100% 不降低智商</b>。<b>DFlash2</b> 一次猜 8 个词，读长文、写代码、汇总表格都更快，还比旧版 MTP 省 ~150 MiB 显存。</p>
+      </div>
+      <div class="guide-item">
+        <strong>⑤ 思考深度（xhigh / high）</strong>
+        <p>模型动笔前在脑海里打草稿的深度。<b>xhigh</b> 推理最严谨、准确率最高；如果只是简单润色或追求秒回，可选 <b>high</b>。</p>
+      </div>
+      <div class="guide-item">
+        <strong>⑥ 专家全驻留 / 零门铃是什么？</strong>
+        <p>Qwen4 是 MoE（多专家）架构。显卡把全部 10,240 个专家全装进显存（如 GSQ / Swift）就叫<b>全驻留零门铃</b>，生成丝滑不卡顿；大体积 Q4 模型则自动把最热专家放显存、冷门专家高速经 PCIe 读取。</p>
+      </div>
+    </div>
+    <div class="hub-modal__foot">
+      <button type="button" class="st-btn st-btn--primary st-btn--sm" id="guide-ok">明白了</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============================ Import GGUF modal ============================ -->
+<div class="hub-modal-wrap" id="import-modal" hidden>
+  <div class="st-card hub-modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="hub-modal__head">
+      <span class="card-title" id="import-modal-title">导入原始 Qwen4 GGUF 模型</span>
+      <button type="button" class="st-btn st-btn--icon" id="import-close" aria-label="关闭">
+        <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button>
+    </div>
+    <p class="muted small" style="margin:0">不修改原始 GGUF 文件。导入后自动拆分主干与原生包，并直接享受统一的 RDNA3 AVX-512 + DFlash2 加速。</p>
+    <div class="st-field">
+      <label class="st-label" for="imp-main">主分片文件（*-00001-of-*.gguf）</label>
+      <div class="hub-file-row">
+        <input class="st-input" id="imp-main" type="text" placeholder="点击右侧浏览或直接粘贴本地路径…">
+        <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="imp-pick-main">浏览…</button>
+      </div>
+    </div>
+    <div class="st-field">
+      <label class="st-label" for="imp-ple">配套 PLE / 第二分片（00002 或 ngram-Q8.gguf）</label>
+      <div class="hub-file-row">
+        <input class="st-input" id="imp-ple" type="text" placeholder="点击右侧浏览或直接粘贴本地路径…">
+        <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="imp-pick-ple">浏览…</button>
+      </div>
+    </div>
+    <div class="hub-inspect-box" id="imp-inspect-box" hidden></div>
+    <div class="hub-modal__foot">
+      <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="imp-check-btn">校验文件</button>
+      <button type="button" class="st-btn st-btn--primary st-btn--sm" id="imp-go-btn">开始导入</button>
+    </div>
+  </div>
+</div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
 <script src="web/app.js"></script>
+<script src="web/hub.js"></script>
 </body>
 </html>

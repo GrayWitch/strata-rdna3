@@ -71,17 +71,21 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
   if (!saved) setTheme(e.matches ? "dark" : "light", false);
 });
 
-let tab = "chat";
+let tab = "models";
 function showTab(name) {
-  tab = ["chat", "images", "monitor", "about"].includes(name) ? name : "chat";
+  tab = ["models", "chat", "images", "monitor", "about"].includes(name) ? name : "models";
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const v of ["chat", "images", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
+  for (const v of ["models", "chat", "images", "monitor", "about"]) {
+    const el = $(`view-${v}`);
+    if (el) el.hidden = v !== tab;
+  }
   if (tab === "images") $("img-prompt").focus();
-  if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
+  if (location.hash.slice(1) !== tab) history.replaceState(null, "", `#${tab}`);
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") loadMcp();
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
+  if (window.StrataHub && window.StrataHub.onTab) window.StrataHub.onTab(tab);
 }
 for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(b.dataset.tab);
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
@@ -112,7 +116,7 @@ async function loadHealth() {
     health = await (await fetch("health")).json();
     $("attach-btn").title = health.images ? "添加文本或图片，也可拖到这里"
                                           : "添加文本文件，也可拖到这里";
-    $("chat-empty-sub").textContent = `${health.model} 在本机运行。`;
+    $("chat-empty-sub").textContent = health.model ? `${health.model} 在本机运行。` : "当前尚未加载模型。";
     $("tab-btn-images").hidden = !health.image_generation;
     if (location.hash === "#images" && health.image_generation) showTab("images");
   } catch (e) {
@@ -194,7 +198,17 @@ function render(m) {
   const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
   const last = (m.requests || [])[0];
   // the header pill
-  if (live.state === "reading") {
+  if (m.hub_idle) {
+    const map = {
+      stopped: ["idle", "未启动模型"],
+      starting: ["reading", "正在加载模型…"],
+      stopping: ["queued", "正在停止…"],
+      importing: ["reading", "正在导入 GGUF…"],
+      error: ["error", "启动异常"],
+    };
+    const [ps, pt] = map[m.hub_state] || ["idle", "未启动模型"];
+    setPill(ps, pt);
+  } else if (live.state === "reading") {
     const pct = live.prompt_total ? Math.round((100 * live.prompt_read) / live.prompt_total) : null;
     setPill("reading", pct != null ? `正在读取 · ${pct}%` : "正在读取提示词");
   } else if (live.state === "generating") {
@@ -392,28 +406,44 @@ function projectionText(c) {
          "describes the vector as a refusal-direction projection; measure the speed yourself";
 }
 function renderAbout(eng, hw, st) {
-  const kv = {int8: "8-bit", q4_0: "4-bit (Hadamard-rotated)", fp16: "16-bit"}[eng.kv] || eng.kv;
+  const kv = {int8: "无损 INT8", q4_0: "4-bit (Hadamard)", fp16: "FP16"}[eng.kv] || eng.kv;
+  const hubState = window.StrataHub && window.StrataHub.state;
+  const active = hubState && hubState.active;
+  const hl = (hubState && hubState.highlights) || {};
+  let draftDesc = null;
+  if (active && active.drafter === "dflash2") {
+    draftDesc = `DFlash2 块草稿（spec=${active.spec}, block-input, 原位 ${hl.drafter_head_tokens ? fmt(hl.drafter_head_tokens) : "200,000"} 词表头` +
+      `${hl.drafter_vram_mib ? `, ${hl.drafter_vram_mib} MiB` : ""}${active.suffix_draft ? `, 后缀草稿 ${active.suffix_draft}` : ""}）`;
+  } else if (active && active.drafter === "off") {
+    draftDesc = "已关闭（spec=1）";
+  } else if (eng.spec) {
+    draftDesc = `MTP 草稿（spec=${eng.spec}${active && active.suffix_draft ? `, 后缀草稿 ${active.suffix_draft}` : ""}）`;
+  }
   facts($("facts-engine"), [
-    ["模型", eng.model],
-    ["引擎", eng.version ? `v${eng.version}` : "built from source"],
-    ["上下文", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
-    ["KV 缓存", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
-    ["显存中的专家", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
-    ["推测解码", eng.spec ? `MTP drafts up to ${Math.max(0, (eng.mtp_max || eng.spec) - 1)} tokens${eng.lookup ? ", prompt lookup on" : ""}` : null],
-    ["图像", eng.images ? "on" : "off"],
+    ["模型", eng.model || (active && active.model_name) || "未加载"],
+    ["引擎", eng.version ? `v${eng.version} · RDNA3 AVX-512` : "Strata RDNA3 AVX-512 统一引擎"],
+    ["上下文", eng.max_context ? `${fmt(eng.max_context)} tokens (${ctxfmt(eng.max_context)})` : null],
+    ["KV 缓存", kv ? `${kv}${eng.kv_resident ? `（显存常驻 ${fmt(eng.kv_resident)} 槽，其余流式读自内存）` : "（全显存驻留）"}` : null],
+    ["显存中的专家", eng.expert_slots ? `${fmt(eng.expert_slots)} 槽（${gb((eng.expert_cache_mib || 0) * 1048576)} GB）${hl.zero_doorbell ? " · 100% 零门铃" : ""}` : null],
+    ["推测解码", draftDesc],
+    ["Prefill 加速", active ? `分块 ${active.prefill}${hl.wmma_layers ? ` · FP16 WMMA (${hl.wmma_layers} 层)` : ""}` : null],
+    ["视觉识图", eng.images ? "已开启（9800X3D CPU 零显存编码，支持拖图 / API 发图）" : "未开启"],
     ["实验性加速投影", projectionText(eng.cvec)],
   ]);
   facts($("facts-hw"), [
-    ["GPU", st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}` : (st.gpu_note || "not readable (NVML)")],
+    ["GPU", st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}` : (st.gpu_note || "AMD Radeon RX 7900 XT")],
     ["CPU", st.cpu_name ? `${st.cpu_name}${st.threads ? `, ${st.threads} 线程` : ""}` : null],
-    ["RAM", hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],
+    ["系统内存", hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],
   ]);
   const base = location.origin;
-  facts($("facts-api"), [
-    ["OpenAI base URL", `${base}/v1`, true],
-    ["Anthropic base URL", base, true],
-    ["模型名称", eng.model, true],
-  ]);
+  const apiRows = [
+    ["OpenAI Base URL", `${base}/v1`, true],
+    ["Anthropic Base URL", base, true],
+    ["标准模型名（cc-switch 推荐）", "qwen4-35b-a3b", true],
+    ["完整量化模型名", eng.model || (active && active.model_name) || "启动模型后显示", Boolean(eng.model || (active && active.model_name))],
+  ];
+  if (apiKey) apiRows.push(["API 密钥", apiKey, true]);
+  facts($("facts-api"), apiRows);
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-copy]");
@@ -1106,13 +1136,28 @@ $("drawer-close").onclick = () => openDrawer(false);
 $("scrim").onclick = () => openDrawer(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
 
+window.StrataApp = {
+  showTab,
+  reloadHealth: () => loadHealth().then(loadMcp),
+  setLocalKey(k) {
+    if (k && !apiKey) {
+      apiKey = k;
+      $("api-key").value = k;
+      store.set("apikey", k);
+    }
+  },
+  toast,
+  getTab: () => tab,
+  rerender: () => { if (lastMetrics) render(lastMetrics); },
+};
+
 // ------------------------------------------------------------------ start
 setBusy(false);
 renderChat();
 const startQuestion = new URLSearchParams(location.search).get("q");   // /?q=... starts a chat (a shortcut)
 if (startQuestion) history.replaceState(null, "", location.pathname + location.hash);
 loadHealth().then(loadMcp).then(() => { if (startQuestion) { $("input").value = startQuestion; send(); } });
-showTab(location.hash.slice(1) || "chat");
+showTab(location.hash.slice(1) || "models");
 poll();
 
 // ------------------------------------------------------------------ images (POST /v1/images/generations)
