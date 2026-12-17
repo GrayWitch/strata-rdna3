@@ -144,6 +144,10 @@
                     <button type="button" role="radio" data-v="xhigh" data-badge="推荐" title="完整深度思考，推理与编程质量最高">xhigh · 深度完整思考</button>
                     <button type="button" role="radio" data-v="high" title="标准思考深度，更快给出结论">high · 标准精炼思考</button>
                   </div>
+                  <div class="hub-seg" id="hub-kv-seg" role="radiogroup" aria-label="KV 缓存精度">
+                    <button type="button" role="radio" data-v="int8" data-badge="推荐" title="无损 INT8 记忆缓存，质量最稳（默认）">KV · INT8 无损</button>
+                    <button type="button" role="radio" data-v="q4_0" title="Q4 Hadamard 压缩记忆缓存，256K 下可多省约 1.2 GB 显存给 UD-Q4_K_XL / GSQ Q4_K_S 装热专家，但长文细节精度略有折损">KV · Q4 省显存</button>
+                  </div>
                   <label class="hub-switch-chip" title="写代码、改文档、提取表格时自动匹配上下文中重复片段进一步提速，零质量损失">
                     <span>重复内容加速</span>
                     <button type="button" class="st-toggle" id="hub-suffix-toggle" role="switch" aria-checked="true" aria-label="后缀草稿"></button>

@@ -16,6 +16,7 @@
       effort: "xhigh",
       suffix_draft: true,
       vision: true,
+      kv: "int8",
     },
     initializedSelection: false,
     lastEngineState: null,
@@ -54,7 +55,8 @@
       Number(a.prefill) === Number(hub.selected.prefill) &&
       a.effort === hub.selected.effort &&
       Boolean(a.suffix_draft) === Boolean(hub.selected.suffix_draft) &&
-      Boolean(a.vision) === Boolean(hub.selected.vision && hub.state.vision_ready)
+      Boolean(a.vision) === Boolean(hub.selected.vision && hub.state.vision_ready) &&
+      (a.kv || "int8") === (hub.selected.kv || "int8")
     );
   }
 
@@ -297,6 +299,7 @@
     setSeg("hub-drafter-seg", hub.selected.drafter);
     setSeg("hub-prefill-seg", hub.selected.prefill);
     setSeg("hub-effort-seg", hub.selected.effort);
+    setSeg("hub-kv-seg", hub.selected.kv || "int8");
     $("hub-suffix-toggle").setAttribute("aria-checked", String(Boolean(hub.selected.suffix_draft)));
     const visTog = $("hub-vision-toggle");
     if (visTog && s) {
@@ -314,7 +317,8 @@
       const efLabel = hub.selected.effort === "xhigh" ? "完整深度思考" : "标准思考";
       const words = CTX_WORDS[hub.selected.ctx] || "";
       const visOn = Boolean(s && s.vision_ready && hub.selected.vision);
-      advSum.textContent = `${hub.selected.ctx}${words ? ` (${words})` : ""} · ${drLabel} · 读文块 ${hub.selected.prefill} · ${efLabel}${visOn ? " · 视觉识图开" : ""}`;
+      const kvTag = hub.selected.kv === "q4_0" ? " · Q4 KV" : "";
+      advSum.textContent = `${hub.selected.ctx}${words ? ` (${words})` : ""} · ${drLabel} · 读文块 ${hub.selected.prefill} · ${efLabel}${kvTag}${visOn ? " · 视觉识图开" : ""}`;
     }
 
     // Disable DFlash2 button if pack missing
@@ -351,10 +355,14 @@
     } else if (ctx === "512K" && prof === "gsq") {
       tone = "ok";
       msg = `已就绪：GSQ + 512K（约 36 万汉字）实测 100% 零门铃全驻留，长文读取 3,519 tok/s，检索满分 20/20。`;
+    } else if (hub.selected.kv === "q4_0") {
+      tone = "warn";
+      msg = `已选 Q4 省显存 KV：在 UD-Q4_K_XL / GSQ Q4_K_S 的 256K 下可多省约 1.2 GB 显存装热专家；GSQ/Swift 已全驻留无需开启。长文精确细节可能略有折损。`;
+      adviceAction = {label: "恢复无损 INT8", run: () => { hub.selected.kv = "int8"; renderControls(); renderHero(); }};
     } else {
       const words = CTX_WORDS[ctx] || ctx;
       const dr = hub.selected.drafter === "dflash2" ? "DFlash2 极速加速" : hub.selected.drafter === "mtp" ? "传统 MTP 加速" : "无加速";
-      msg = `当前将启动「${m ? m.title : "-"}」：单次可容纳 ${ctx}（${words}），启用 ${dr} 与${hub.selected.effort === "xhigh" ? "完整深度思考" : "标准思考"}，无损记忆缓存。`;
+      msg = `当前将启动「${m ? m.title : "-"}」：单次可容纳 ${ctx}（${words}），启用 ${dr} 与${hub.selected.effort === "xhigh" ? "完整深度思考" : "标准思考"}，无损 INT8 记忆缓存。`;
     }
     adv.dataset.tone = tone;
     advText.textContent = msg;
@@ -457,7 +465,7 @@
         v: hl.min_free_vram_mib != null
           ? `余 ${(hl.min_free_vram_mib / 1024).toFixed(2)} GB`
           : (hw.free_vram_mib != null ? `余 ${(hw.free_vram_mib / 1024).toFixed(1)} GB` : "–"),
-        s: hl.kv_hit_pct != null ? `INT8 KV · 显存命中 ${hl.kv_hit_pct}%` : "无损 INT8 KV",
+        s: `${hl.kv_mode === "Q4_0" ? "Q4_0 KV" : "无损 INT8 KV"}${hl.kv_hit_pct != null ? ` · 显存命中 ${hl.kv_hit_pct}%` : ""}`,
       },
       {
         k: "Windows 提交余量",
@@ -517,6 +525,7 @@
         if (src.effort) hub.selected.effort = src.effort;
         if (src.suffix_draft != null) hub.selected.suffix_draft = Boolean(src.suffix_draft);
         if (src.vision != null) hub.selected.vision = Boolean(src.vision);
+        if (src.kv) hub.selected.kv = src.kv;
         hub.initializedSelection = true;
         // If a model is already ready and URL has no hash, keep user on chat or models nicely
         if (!location.hash && s.state === "ready" && window.StrataApp) {
@@ -596,6 +605,7 @@
           effort: hub.selected.effort,
           suffix_draft: Boolean(hub.selected.suffix_draft),
           vision: Boolean(hub.selected.vision),
+          kv: hub.selected.kv || "int8",
         }),
       });
       notify("info", "正在加载模型", `${m.title} · ${hub.selected.ctx} · ${hub.selected.drafter.toUpperCase()}`);
@@ -652,6 +662,7 @@
   bindSeg("hub-drafter-seg", (v) => { hub.selected.drafter = v; });
   bindSeg("hub-prefill-seg", (v) => { hub.selected.prefill = Number(v); });
   bindSeg("hub-effort-seg", (v) => { hub.selected.effort = v; });
+  bindSeg("hub-kv-seg", (v) => { hub.selected.kv = v; });
 
   $("hub-suffix-toggle").onclick = () => {
     hub.selected.suffix_draft = !hub.selected.suffix_draft;

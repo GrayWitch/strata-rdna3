@@ -73,7 +73,7 @@ def fast_memory_available():
   return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))) and m.ullAvailPhys>=22*2**30 and m.ullAvailPageFile>=int(29.5*2**30)
  except (OSError,AttributeError,ImportError,ValueError):return False
 
-def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True,drafter='auto',prefill_override=None,suffix_draft=3,vision=True):
+def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True,drafter='auto',prefill_override=None,suffix_draft=3,vision=True,kv='int8'):
  saved_path=sys.path[:]
  _pcie_apply=None
  _local_auto=None
@@ -167,7 +167,10 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  if use_df2:
   paths.pop('--mtp-draft-vocab',None)
   reason+=f'；自动启用 DFlash2 草稿（spec={eff_spec}，原位全词表头，suffix-draft={sf_val}）'
- args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv','int8','--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(eff_spec)]
+ kv_mode=str(kv or 'int8').strip().lower()
+ if kv_mode not in ('int8','q4_0'):kv_mode='int8'
+ if kv_mode=='q4_0':reason+='；手动启用 Q4 KV 缓存（--kv q4_0，更省显存但有轻微长文精度折损）'
+ args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv',kv_mode,'--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(eff_spec)]
  if use_df2:args+=['--draft-conf','0.35','--suffix-draft',str(sf_val)]
  elif drafting_mode=='off':args+=['--suffix-draft','0']
  else:args+=['--spec-min-p','0.5','--mtp-q4','proj','--suffix-draft',str(sf_val)]
@@ -193,7 +196,7 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  cache_root=ROOT/('cache'+cache_suffix)
  pin_root=ROOT/('pins'+cache_suffix)
  aliases=[a for a in ('qwen4-35b-a3b','qwen4') if a.lower()!=info['name'].lower()]
- cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],aliases=aliases,arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting=drafting_mode,cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
+ cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],aliases=aliases,arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting=drafting_mode,kv=kv_mode,cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
  if use_df2:cfg['dflash2']={'pack':str(df2_pack),'family':'qwen4','tap':'block-input'}
  elif drafting_mode=='off':cfg['mtp']=False
  if use_vision:

@@ -10,8 +10,9 @@ _SPECS = {"1", "2", "3", "4", "6", "8"}
 _EFFORTS = {"high", "xhigh"}
 _DRAFTERS = {"dflash2", "mtp", "off"}
 _PREFILLS = {2048, 4096, 6144, 8192}
+_KVS = {"int8", "q4_0"}
 _FIELDS = {"model", "ctx", "spec", "effort", "fast_iq3"}
-_OPT_FIELDS = {"drafter", "prefill", "suffix_draft", "vision"}
+_OPT_FIELDS = {"drafter", "prefill", "suffix_draft", "vision", "kv"}
 
 
 def _validate(values, model_keys=None):
@@ -39,6 +40,8 @@ def _validate(values, model_keys=None):
     out["suffix_draft"] = int(sf) if isinstance(sf, int) and 0 <= sf <= 8 else 3
     vis = values.get("vision", True)
     out["vision"] = bool(vis) if isinstance(vis, bool) else True
+    kv = values.get("kv", "int8")
+    out["kv"] = kv if isinstance(kv, str) and kv in _KVS else "int8"
     return out
 
 

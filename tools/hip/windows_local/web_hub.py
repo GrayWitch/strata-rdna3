@@ -492,6 +492,8 @@ class HubController:
                 "drafter": "dflash2" if DFLASH2_PACK.is_file() else "mtp",
                 "prefill": 6144,
                 "suffix_draft": 3,
+                "vision": True,
+                "kv": "int8",
             }
         mem = win_memory_info()
         dev = self._refresh_device(force=False)
@@ -618,6 +620,9 @@ class HubController:
         prefill = int(prefill_raw) if str(prefill_raw) in ("2048", "4096", "6144", "8192") else 6144
         suffix_draft = 3 if params.get("suffix_draft", True) not in (False, 0, "0", "false") else 0
         vision_on = params.get("vision", True) not in (False, 0, "0", "false")
+        kv_mode = str(params.get("kv") or "int8").strip().lower()
+        if kv_mode not in ("int8", "q4_0"):
+            kv_mode = "int8"
 
         # Stop any running engine first
         if self.proc is not None:
@@ -635,6 +640,7 @@ class HubController:
             prefill_override=prefill,
             suffix_draft=suffix_draft,
             vision=vision_on,
+            kv=kv_mode,
         )
         port = find_free_port(18994, 19030)
         cfg_path = ROOT / "config.json"
@@ -658,13 +664,14 @@ class HubController:
             "effort": effort,
             "suffix_draft": suffix_draft,
             "vision": bool(cfg.get("vision")),
+            "kv": kv_mode,
             "profile": cfg.get("profile") or "generic",
             "profile_reason": cfg.get("profile_reason") or "",
             "internal_port": port,
         }
 
         self._log(
-            f"开始加载 {models[key]['title']} ({ctx_label} · {cfg['drafting'].upper()} spec={spec} · prefill={prefill} · {effort})"
+            f"开始加载 {models[key]['title']} ({ctx_label} · {cfg['drafting'].upper()} spec={spec} · prefill={prefill} · kv={kv_mode} · {effort})"
         )
         serve_log = ROOT / "logs" / "serve.log"
         log_fh = serve_log.open("wb")
@@ -707,7 +714,7 @@ class HubController:
             self.last_error = ""
             self._engine_highlights = {
                 "drafter_kind": cfg["drafting"],
-                "kv_mode": "INT8",
+                "kv_mode": "Q4_0" if kv_mode == "q4_0" else "INT8",
                 "avx512": True,
                 "prefill_chunk": prefill,
                 "suffix_draft": suffix_draft,
@@ -805,6 +812,7 @@ class HubController:
                                 "prefill": active_params["prefill"],
                                 "suffix_draft": active_params["suffix_draft"],
                                 "vision": active_params["vision"],
+                                "kv": active_params.get("kv", "int8"),
                             },
                         )
                         self._log(
