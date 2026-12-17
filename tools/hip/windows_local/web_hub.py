@@ -1255,11 +1255,70 @@ def serve_forever(open_browser: bool = False) -> int:
         print(f"[strata-hub] 无法监听 {HUB_HOST}:{HUB_PORT}：{exc}", flush=True)
         return 1
 
+    tray = None
+
     def _stop_server() -> None:
         HUB._bg_stop.set()
-        httpd.shutdown()
+        try:
+            httpd.shutdown()
+        finally:
+            if tray is not None:
+                try:
+                    tray.stop()
+                except Exception:
+                    pass
 
     HUB._shutdown_cb = _stop_server
+
+    if os.name == "nt" and os.environ.get("STRATA_NO_TRAY") != "1":
+        try:
+            from tray_icon import TrayIcon
+
+            def _tray_open() -> None:
+                __import__("webbrowser").open(f"http://{HUB_HOST}:{HUB_PORT}/")
+
+            def _tray_open_logs() -> None:
+                logs_dir = ROOT / "logs"
+                logs_dir.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(logs_dir))
+
+            def _tray_exit() -> None:
+                HUB.stop_engine("已从托盘退出 Strata 后台")
+                _stop_server()
+
+            def _tray_status() -> str:
+                st = HUB.state
+                params = HUB.active_params or {}
+                title = str(params.get("title") or params.get("model_name") or "模型")
+                ctx = str(params.get("ctx") or "")
+                label = f"{title} ({ctx})" if ctx else title
+                if st == "ready":
+                    return f"Strata · {label} 运行中"
+                if st == "starting":
+                    return f"Strata · 正在加载 {label}…"
+                if st == "stopping":
+                    return "Strata · 正在停止并释放显存…"
+                if st == "importing":
+                    return "Strata · 正在导入模型…"
+                if st == "error":
+                    return "Strata · 启动失败"
+                return "Strata · 未加载模型"
+
+            def _tray_active() -> bool:
+                return bool(HUB.active_params) and HUB.state in ("starting", "ready")
+
+            tray = TrayIcon(
+                on_open=_tray_open,
+                on_stop_model=lambda: HUB.stop_engine("已从托盘停止服务"),
+                on_exit=_tray_exit,
+                get_status=_tray_status,
+                is_model_active=_tray_active,
+                on_open_logs=_tray_open_logs,
+            )
+            tray.start()
+        except Exception as exc:
+            print(f"[strata-hub] 系统托盘初始化失败（忽略）：{exc}", flush=True)
+            tray = None
 
     if open_browser:
         url = f"http://{HUB_HOST}:{HUB_PORT}/#models"
@@ -1271,6 +1330,11 @@ def serve_forever(open_browser: bool = False) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
         HUB.stop_engine("已退出")
         HUB._bg_stop.set()
         httpd.server_close()
