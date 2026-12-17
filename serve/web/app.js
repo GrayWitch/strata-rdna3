@@ -83,7 +83,6 @@ function showTab(name) {
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", `#${tab}`);
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") loadMcp();
-  if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
   if (window.StrataHub && window.StrataHub.onTab) window.StrataHub.onTab(tab);
 }
@@ -557,7 +556,7 @@ function configValue(k, el) {
   if (k.kind === "number") return Number(s);
   return s;                                         // enum, or names (the server splits them at commas)
 }
-$("cfg-save").addEventListener("click", async () => {
+if ($("cfg-save")) $("cfg-save").addEventListener("click", async () => {
   const set = {};
   cfgKeys.forEach((k, i) => {
     const v = configValue(k, $(`cfg-${i}`));
