@@ -515,6 +515,32 @@
     </div>
   </div>
 </div>
+
+<!-- ============================ HTML / SVG Preview Modal ============================ -->
+<div class="hub-modal-wrap" id="preview-modal" hidden>
+  <div class="st-card preview-modal" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
+    <div class="preview-modal__head">
+      <div class="preview-modal__ident">
+        <span class="card-title" id="preview-modal-title">实时预览</span>
+        <span class="mcard__tag mcard__tag--accent" id="preview-modal-kind">HTML</span>
+      </div>
+      <div class="preview-modal__tools">
+        <div class="preview-bg-seg" id="preview-bg-seg" role="radiogroup" aria-label="SVG 背景" hidden>
+          <button type="button" role="radio" data-bg="light" aria-checked="true">浅色</button>
+          <button type="button" role="radio" data-bg="checker" aria-checked="false">透明格</button>
+          <button type="button" role="radio" data-bg="dark" aria-checked="false">深色</button>
+        </div>
+        <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="preview-reload" title="重新渲染">重载</button>
+        <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="preview-open-tab" title="在浏览器新标签页打开">新窗口</button>
+        <button type="button" class="st-btn st-btn--secondary st-btn--xs" id="preview-download" title="保存到本地">下载</button>
+        <button type="button" class="st-btn st-btn--primary st-btn--xs" id="preview-close">关闭</button>
+      </div>
+    </div>
+    <div class="preview-modal__body">
+      <iframe class="preview-modal__frame" id="preview-modal-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" title="代码实时预览"></iframe>
+    </div>
+  </div>
+</div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
 <script src="web/app.js"></script>
 <script src="web/hub.js"></script>

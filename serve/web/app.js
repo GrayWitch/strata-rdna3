@@ -552,10 +552,164 @@ function inline(s) {
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code class="inline">${esc(codes[+i])}</code>`);
 }
-function codeBlock(lang, code) {
-  return `<div class="st-code"><div class="st-code__head"><span>${esc(lang || "code")}</span>` +
-    `<button class="st-btn st-btn--icon" data-code-copy aria-label="复制代码">${icon("copy")}</button></div>` +
-    `<pre><code>${esc(code)}</code></pre></div>`;
+const previewPrefs = new Map();
+let previewModalState = null;
+
+function detectPreviewKind(lang, code) {
+  const l = (lang || "").trim().toLowerCase();
+  const s = (code || "").trim();
+  if (!s) return null;
+  if (l === "svg") return "svg";
+  if ((l === "xml" || l === "") && /^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(s)) return "svg";
+  if (l === "html" || l === "htm" || l === "xhtml") return "html";
+  if (l === "" && /^(?:<!doctype\s+html|<html[\s>])/i.test(s)) return "html";
+  return null;
+}
+function shouldAutoPreview(kind, code, closed) {
+  if (!closed) return false;
+  const s = (code || "").trim();
+  if (kind === "svg") return /<svg[\s>]/i.test(s) && /<\/svg>/i.test(s);
+  if (kind === "html") {
+    return /^(?:<!doctype\s+html|<html[\s>])/i.test(s) ||
+      (/<(?:body|style|script|canvas|svg)[\s>]/i.test(s) && s.split("\n").length >= 4);
+  }
+  return false;
+}
+function buildPreviewDoc(kind, code, bg = "light") {
+  if (kind === "svg") {
+    const bgCss = bg === "dark"
+      ? "background:#111827;color:#e5e7eb;"
+      : bg === "checker"
+        ? "background-color:#f8fafc;background-image:linear-gradient(45deg,#e2e8f0 25%,transparent 25%),linear-gradient(-45deg,#e2e8f0 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e2e8f0 75%),linear-gradient(-45deg,transparent 75%,#e2e8f0 75%);background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;"
+        : "background:#ffffff;color:#111827;";
+    return `<!doctype html><html><head><meta charset="utf-8"><style>` +
+      `html,body{margin:0;width:100%;height:100%;${bgCss}display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;overflow:auto;}` +
+      `svg{max-width:100%;max-height:100%;display:block;}` +
+      `</style></head><body>${code}</body></html>`;
+  }
+  if (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(code)) return code;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<style>body{margin:16px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.6;color:#111827;background:#ffffff;}</style>` +
+    `</head><body>${code}</body></html>`;
+}
+function openPreviewInTab(kind, code, bg = "light") {
+  const doc = buildPreviewDoc(kind, code, bg);
+  const url = URL.createObjectURL(new Blob([doc], {type: "text/html;charset=utf-8"}));
+  window.open(url, "_blank", "noopener,noreferrer");
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+function downloadPreviewCode(kind, code) {
+  const isSvg = kind === "svg";
+  const blob = new Blob([code], {type: isSvg ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `strata-preview-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${isSvg ? "svg" : "html"}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function applyCodePreviewMode(box, showPreview) {
+  const kind = box.dataset.previewKind;
+  if (!kind) return;
+  const pre = box.querySelector("pre");
+  const wrap = box.querySelector(".st-preview");
+  const frame = wrap && wrap.querySelector(".st-preview__frame");
+  box.querySelectorAll("[data-code-mode]").forEach((b) => {
+    b.setAttribute("aria-pressed", String((b.dataset.codeMode === "preview") === showPreview));
+  });
+  if (pre) pre.hidden = showPreview;
+  if (wrap) wrap.hidden = !showPreview;
+  if (showPreview && frame && !frame.dataset.loaded) {
+    const code = pre ? pre.textContent : "";
+    frame.srcdoc = buildPreviewDoc(kind, code, "light");
+    frame.dataset.loaded = "1";
+  }
+}
+function hydratePreviews(bubble, msgIdx, streaming) {
+  const boxes = bubble.querySelectorAll(".st-code[data-preview-kind]");
+  boxes.forEach((box, bi) => {
+    const key = `${msgIdx}:${bi}`;
+    box.dataset.previewKey = key;
+    if (streaming) {
+      applyCodePreviewMode(box, false);
+      return;
+    }
+    const pref = previewPrefs.get(key);
+    const show = pref !== undefined ? pref : box.dataset.previewAuto === "1";
+    applyCodePreviewMode(box, show);
+  });
+}
+function openPreviewModal(kind, code) {
+  const wrap = $("preview-modal");
+  if (!wrap) return;
+  previewModalState = {kind, code, bg: "light"};
+  $("preview-modal-title").textContent = kind === "svg" ? "SVG 矢量实时预览" : "HTML 页面实时预览";
+  $("preview-modal-kind").textContent = kind.toUpperCase();
+  const seg = $("preview-bg-seg");
+  if (seg) {
+    seg.hidden = kind !== "svg";
+    seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.bg === "light")));
+  }
+  $("preview-modal-frame").srcdoc = buildPreviewDoc(kind, code, "light");
+  wrap.hidden = false;
+}
+function closePreviewModal() {
+  const wrap = $("preview-modal");
+  if (!wrap || wrap.hidden) return;
+  wrap.hidden = true;
+  $("preview-modal-frame").srcdoc = "";
+  previewModalState = null;
+}
+if ($("preview-modal")) {
+  $("preview-close").onclick = closePreviewModal;
+  $("preview-modal").addEventListener("click", (e) => { if (e.target === $("preview-modal")) closePreviewModal(); });
+  $("preview-reload").onclick = () => {
+    if (!previewModalState) return;
+    const f = $("preview-modal-frame");
+    f.srcdoc = "";
+    requestAnimationFrame(() => {
+      if (previewModalState) f.srcdoc = buildPreviewDoc(previewModalState.kind, previewModalState.code, previewModalState.bg);
+    });
+  };
+  $("preview-open-tab").onclick = () => {
+    if (previewModalState) openPreviewInTab(previewModalState.kind, previewModalState.code, previewModalState.bg);
+  };
+  $("preview-download").onclick = () => {
+    if (previewModalState) downloadPreviewCode(previewModalState.kind, previewModalState.code);
+  };
+  $("preview-bg-seg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-bg]");
+    if (!b || !previewModalState) return;
+    previewModalState.bg = b.dataset.bg;
+    $("preview-bg-seg").querySelectorAll("button").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+    $("preview-modal-frame").srcdoc = buildPreviewDoc(previewModalState.kind, previewModalState.code, previewModalState.bg);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePreviewModal(); });
+}
+
+function codeBlock(lang, code, closed = true) {
+  const kind = detectPreviewKind(lang, code);
+  const auto = kind && shouldAutoPreview(kind, code, closed);
+  const label = lang || kind || "code";
+  const previewTools = kind
+    ? `<div class="st-code__seg" role="group" aria-label="代码与预览切换">` +
+        `<button type="button" data-code-mode="preview" aria-pressed="false">预览</button>` +
+        `<button type="button" data-code-mode="code" aria-pressed="true">代码</button>` +
+      `</div>` +
+      `<button type="button" class="st-code__act" data-code-expand title="全屏预览">全屏</button>` +
+      `<button type="button" class="st-code__act" data-code-open title="在新标签页打开">新窗口</button>` +
+      `<button type="button" class="st-code__act" data-code-dl title="下载文件">下载</button>`
+    : "";
+  const previewPane = kind
+    ? `<div class="st-preview" data-kind="${kind}" hidden>` +
+        `<iframe class="st-preview__frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${kind.toUpperCase()} 预览"></iframe>` +
+        `<span class="st-preview__hint">右下角可拖拽高度</span>` +
+      `</div>`
+    : "";
+  return `<div class="st-code"${kind ? ` data-preview-kind="${kind}" data-preview-auto="${auto ? "1" : "0"}"` : ""}>` +
+    `<div class="st-code__head"><span class="st-code__lang">${esc(label)}</span>` +
+    `<div class="st-code__actions">${previewTools}` +
+    `<button type="button" class="st-btn st-btn--icon" data-code-copy aria-label="复制代码" title="复制代码">${icon("copy")}</button></div></div>` +
+    `<pre><code>${esc(code)}</code></pre>${previewPane}</div>`;
 }
 function blocks(text) {
   const out = [], lines = text.split("\n");
@@ -601,8 +755,8 @@ function markdown(text) {
     html += blocks(rest.slice(0, m.index));
     rest = rest.slice(m.index + m[0].length);
     const end = rest.match(/(^|\n)```[ \t]*(\n|$)/);
-    if (!end) { html += codeBlock(m[2].trim(), rest); break; }         // still streaming
-    html += codeBlock(m[2].trim(), rest.slice(0, end.index));
+    if (!end) { html += codeBlock(m[2].trim(), rest, false); break; }         // still streaming
+    html += codeBlock(m[2].trim(), rest.slice(0, end.index), true);
     rest = rest.slice(end.index + end[0].length);
   }
   return html;
@@ -744,6 +898,7 @@ function updateAssistant(el, m, streaming) {
     bubble.innerHTML = m.reasoning ? `<span class="muted cursor">Writing</span>` : `<span class="cursor"></span>`;
   } else {
     bubble.innerHTML = answerHtml(m);
+    hydratePreviews(bubble, el.dataset.i, streaming);
     if (streaming) bubble.classList.add("cursor"); else bubble.classList.remove("cursor");
   }
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? "已停止" : "");
@@ -760,6 +915,32 @@ function nearBottom() { const s = $("chat-scroll"); return s.scrollHeight - s.sc
 function scrollDown(force) { const s = $("chat-scroll"); if (force || nearBottom()) s.scrollTop = s.scrollHeight; }
 
 $("chat").addEventListener("click", (e) => {
+  const pm = e.target.closest("[data-code-mode]");
+  if (pm) {
+    const box = pm.closest(".st-code");
+    const show = pm.dataset.codeMode === "preview";
+    if (box.dataset.previewKey) previewPrefs.set(box.dataset.previewKey, show);
+    applyCodePreviewMode(box, show);
+    return;
+  }
+  const pe = e.target.closest("[data-code-expand]");
+  if (pe) {
+    const box = pe.closest(".st-code");
+    openPreviewModal(box.dataset.previewKind || "html", box.querySelector("pre").textContent);
+    return;
+  }
+  const po = e.target.closest("[data-code-open]");
+  if (po) {
+    const box = po.closest(".st-code");
+    openPreviewInTab(box.dataset.previewKind || "html", box.querySelector("pre").textContent);
+    return;
+  }
+  const pd = e.target.closest("[data-code-dl]");
+  if (pd) {
+    const box = pd.closest(".st-code");
+    downloadPreviewCode(box.dataset.previewKind || "html", box.querySelector("pre").textContent);
+    return;
+  }
   const cc = e.target.closest("[data-code-copy]");
   if (cc) { copyText(cc.closest(".st-code").querySelector("pre").textContent, cc); return; }
   const mc = e.target.closest("[data-msg-copy]");
