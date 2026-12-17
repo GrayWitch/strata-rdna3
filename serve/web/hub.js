@@ -303,8 +303,13 @@
     setSeg("hub-effort-seg", hub.selected.effort);
     setSeg("hub-kv-seg", hub.selected.kv || "int8");
     const aliasInput = $("hub-alias-input");
-    if (aliasInput && document.activeElement !== aliasInput) {
-      aliasInput.value = hub.selected.alias || "";
+    if (aliasInput) {
+      const running = Boolean(s && (s.state === "ready" || s.state === "starting"));
+      aliasInput.disabled = running;
+      aliasInput.title = running ? "模型运行中不可修改，停止模型后可编辑" : "";
+      if (document.activeElement !== aliasInput) {
+        aliasInput.value = hub.selected.alias || "";
+      }
     }
     $("hub-suffix-toggle").setAttribute("aria-checked", String(Boolean(hub.selected.suffix_draft)));
     const visTog = $("hub-vision-toggle");
