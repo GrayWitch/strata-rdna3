@@ -259,10 +259,11 @@ function renderTotals(t) {
   if (!t || !t.requests) return "";
   const since = new Date(t.since * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
   const read = t.prompt_tokens - t.reused;
-  const pSpeed = t.prompt_ms > 0 && read > 0 ? ` · ${fmt(read / (t.prompt_ms / 1000))} tok/s` : "";
-  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? ` · ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "";
+  const pSpeed = t.prompt_ms > 0 && read > 0 ? ` · 预填充均速 ${fmt(read / (t.prompt_ms / 1000))} tok/s` : "";
+  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? ` · 生成均速 ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "";
+  const dAcc = t.drafts_offered > 0 && t.drafts_accepted != null ? ` · 草稿均接受率 ${(100 * t.drafts_accepted / t.drafts_offered).toFixed(1)}%` : "";
   return `自 ${since} 起共 ${fmt(t.requests)} 次请求 · 新读 ${fmt(read)} 个词元${pSpeed}（复用 ${fmt(t.reused)}） · ` +
-         `生成 ${fmt(t.output_tokens)} 个词元${oSpeed}`;
+         `生成 ${fmt(t.output_tokens)} 个词元${oSpeed}${dAcc}`;
 }
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   // model state
@@ -383,6 +384,41 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
         <td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num">${fmt(prefillRate)}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td>
         <td class="num">${hit}</td><td class="num">${fmt(r.duration_s, 1)} s</td></tr>`;
     }).join("");
+  }
+  const reqAvg = $("req-avg");
+  const reqFoot = $("req-foot");
+  const doneReqs = requests.filter((r) => r.finish === "stop" || r.finish === "length");
+  if (doneReqs.length) {
+    let sumIn = 0, sumReused = 0, sumOut = 0, sumPromptMs = 0, sumDecodeMs = 0, sumDur = 0, sumOff = 0, sumAcc = 0;
+    for (const r of doneReqs) {
+      sumIn += r.prompt_tokens || 0;
+      sumReused += r.reused || 0;
+      sumOut += r.output_tokens || 0;
+      sumPromptMs += r.prompt_ms || 0;
+      sumDecodeMs += r.decode_ms || 0;
+      sumDur += r.duration_s || 0;
+      sumOff += r.drafts_offered || 0;
+      sumAcc += r.drafts_accepted || 0;
+    }
+    const freshTotal = Math.max(0, sumIn - sumReused);
+    const avgPrefill = freshTotal > 0 && sumPromptMs > 0 ? freshTotal / (sumPromptMs / 1000) : null;
+    const avgDecode = sumOut > 0 && sumDecodeMs > 0 ? sumOut / (sumDecodeMs / 1000) : null;
+    const avgDraft = drafts && sumOff > 0 ? `${(100 * sumAcc / sumOff).toFixed(1)}%` : "–";
+    if (reqAvg) {
+      reqAvg.hidden = false;
+      reqAvg.textContent = `已完成 ${doneReqs.length} 次 · 生成均速 ${avgDecode != null ? fmt(avgDecode, 1) : "–"} t/s` +
+        (drafts && sumOff > 0 ? ` · 草稿接受率 ${avgDraft}` : "");
+    }
+    if (reqFoot) {
+      reqFoot.hidden = false;
+      reqFoot.innerHTML = `<tr><td>均速汇总</td><td><span class="st-badge">已完成 ${doneReqs.length} 次</span></td>` +
+        `<td class="num">${fmt(sumIn)}</td><td class="num">${fmt(sumReused)}</td><td class="num">${fmt(sumOut)}</td>` +
+        `<td class="num">${fmt(avgPrefill)}</td><td class="num">${avgDecode != null ? fmt(avgDecode, 1) : "–"}</td>` +
+        `<td class="num">${avgDraft}</td><td class="num">${fmt(sumDur, 1)} s</td></tr>`;
+    }
+  } else {
+    if (reqAvg) reqAvg.hidden = true;
+    if (reqFoot) { reqFoot.hidden = true; reqFoot.innerHTML = ""; }
   }
   const all = $("req-all");
   kept = kept == null ? requests.length : kept;
