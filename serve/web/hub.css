@@ -392,6 +392,11 @@
   background: var(--st-surface-2); color: var(--st-ink); font-weight: 700;
 }
 
+/* Optional API Alias input */
+.hub-alias-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.hub-alias-label { font-size: var(--st-fs-xs); font-weight: 600; color: var(--st-ink-soft); white-space: nowrap; }
+.hub-alias-input { flex: 1; min-width: 240px; height: 34px; font-size: var(--st-fs-xs); font-family: var(--st-font-mono); padding: 0 10px; }
+
 /* Responsive */
 @media (max-width: 1120px) {
   .hub-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }

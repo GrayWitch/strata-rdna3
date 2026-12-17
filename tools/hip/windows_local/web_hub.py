@@ -494,6 +494,7 @@ class HubController:
                 "suffix_draft": 3,
                 "vision": True,
                 "kv": "int8",
+                "alias": "",
             }
         mem = win_memory_info()
         dev = self._refresh_device(force=False)
@@ -623,6 +624,7 @@ class HubController:
         kv_mode = str(params.get("kv") or "int8").strip().lower()
         if kv_mode not in ("int8", "q4_0"):
             kv_mode = "int8"
+        alias = str(params.get("alias") or "").strip()[:128]
 
         # Stop any running engine first
         if self.proc is not None:
@@ -641,6 +643,7 @@ class HubController:
             suffix_draft=suffix_draft,
             vision=vision_on,
             kv=kv_mode,
+            alias=alias,
         )
         port = find_free_port(18994, 19030)
         cfg_path = ROOT / "config.json"
@@ -665,6 +668,7 @@ class HubController:
             "suffix_draft": suffix_draft,
             "vision": bool(cfg.get("vision")),
             "kv": kv_mode,
+            "alias": alias,
             "profile": cfg.get("profile") or "generic",
             "profile_reason": cfg.get("profile_reason") or "",
             "internal_port": port,
@@ -813,6 +817,7 @@ class HubController:
                                 "suffix_draft": active_params["suffix_draft"],
                                 "vision": active_params["vision"],
                                 "kv": active_params.get("kv", "int8"),
+                                "alias": active_params.get("alias", ""),
                             },
                         )
                         self._log(

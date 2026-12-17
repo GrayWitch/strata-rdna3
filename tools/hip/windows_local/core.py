@@ -73,7 +73,7 @@ def fast_memory_available():
   return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))) and m.ullAvailPhys>=22*2**30 and m.ullAvailPageFile>=int(29.5*2**30)
  except (OSError,AttributeError,ImportError,ValueError):return False
 
-def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True,drafter='auto',prefill_override=None,suffix_draft=3,vision=True,kv='int8'):
+def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=True,drafter='auto',prefill_override=None,suffix_draft=3,vision=True,kv='int8',alias=''):
  saved_path=sys.path[:]
  _pcie_apply=None
  _local_auto=None
@@ -195,7 +195,11 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
   reason+='；启用 CPU 视觉识图（9800X3D AVX-512，零显存占用）'
  cache_root=ROOT/('cache'+cache_suffix)
  pin_root=ROOT/('pins'+cache_suffix)
- aliases=[a for a in ('qwen4-35b-a3b','qwen4') if a.lower()!=info['name'].lower()]
+ raw_aliases=[a.strip() for a in re.split(r'[,;\n]+',str(alias or '')) if a.strip()]
+ aliases=[]
+ for a in raw_aliases:
+  if a.lower()!=info['name'].lower() and a.lower() not in {x.lower() for x in aliases}:aliases.append(a)
+ if aliases:reason+='；API 模型别名：'+', '.join(aliases)
  cfg=dict(exe=str(exe),args=args,cwd=str(cwd),tokenizer=str(pack/'tokenizer'),model_name=info['name'],aliases=aliases,arch='qwen4exp_q4_lite',backend='hip',log=str(ROOT/'logs/worker.log'),reasoning_effort=effort,effort=effort,thinking='on',preserve_thinking=True,reasoning_budget_tokens=0,drafting=drafting_mode,kv=kv_mode,cache_dir=str(cache_root/key),pin_dir=str(pin_root/key),env=env,profile=selected.get('id') if selected else None,profile_reason=reason,device=device)
  if use_df2:cfg['dflash2']={'pack':str(df2_pack),'family':'qwen4','tap':'block-input'}
  elif drafting_mode=='off':cfg['mtp']=False

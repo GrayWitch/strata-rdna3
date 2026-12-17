@@ -17,6 +17,7 @@
       suffix_draft: true,
       vision: true,
       kv: "int8",
+      alias: "",
     },
     initializedSelection: false,
     lastEngineState: null,
@@ -56,7 +57,8 @@
       a.effort === hub.selected.effort &&
       Boolean(a.suffix_draft) === Boolean(hub.selected.suffix_draft) &&
       Boolean(a.vision) === Boolean(hub.selected.vision && hub.state.vision_ready) &&
-      (a.kv || "int8") === (hub.selected.kv || "int8")
+      (a.kv || "int8") === (hub.selected.kv || "int8") &&
+      String(a.alias || "").trim() === String(hub.selected.alias || "").trim()
     );
   }
 
@@ -300,6 +302,10 @@
     setSeg("hub-prefill-seg", hub.selected.prefill);
     setSeg("hub-effort-seg", hub.selected.effort);
     setSeg("hub-kv-seg", hub.selected.kv || "int8");
+    const aliasInput = $("hub-alias-input");
+    if (aliasInput && document.activeElement !== aliasInput) {
+      aliasInput.value = hub.selected.alias || "";
+    }
     $("hub-suffix-toggle").setAttribute("aria-checked", String(Boolean(hub.selected.suffix_draft)));
     const visTog = $("hub-vision-toggle");
     if (visTog && s) {
@@ -526,6 +532,7 @@
         if (src.suffix_draft != null) hub.selected.suffix_draft = Boolean(src.suffix_draft);
         if (src.vision != null) hub.selected.vision = Boolean(src.vision);
         if (src.kv) hub.selected.kv = src.kv;
+        if (src.alias != null) hub.selected.alias = String(src.alias);
         hub.initializedSelection = true;
         // If a model is already ready and URL has no hash, keep user on chat or models nicely
         if (!location.hash && s.state === "ready" && window.StrataApp) {
@@ -606,6 +613,7 @@
           suffix_draft: Boolean(hub.selected.suffix_draft),
           vision: Boolean(hub.selected.vision),
           kv: hub.selected.kv || "int8",
+          alias: String(hub.selected.alias || "").trim(),
         }),
       });
       notify("info", "正在加载模型", `${m.title} · ${hub.selected.ctx} · ${hub.selected.drafter.toUpperCase()}`);
@@ -663,6 +671,13 @@
   bindSeg("hub-prefill-seg", (v) => { hub.selected.prefill = Number(v); });
   bindSeg("hub-effort-seg", (v) => { hub.selected.effort = v; });
   bindSeg("hub-kv-seg", (v) => { hub.selected.kv = v; });
+  const aliasInput = $("hub-alias-input");
+  if (aliasInput) {
+    aliasInput.addEventListener("input", () => {
+      hub.selected.alias = aliasInput.value;
+      renderHero();
+    });
+  }
 
   $("hub-suffix-toggle").onclick = () => {
     hub.selected.suffix_draft = !hub.selected.suffix_draft;

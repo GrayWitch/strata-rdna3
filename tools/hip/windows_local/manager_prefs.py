@@ -12,7 +12,7 @@ _DRAFTERS = {"dflash2", "mtp", "off"}
 _PREFILLS = {2048, 4096, 6144, 8192}
 _KVS = {"int8", "q4_0"}
 _FIELDS = {"model", "ctx", "spec", "effort", "fast_iq3"}
-_OPT_FIELDS = {"drafter", "prefill", "suffix_draft", "vision", "kv"}
+_OPT_FIELDS = {"drafter", "prefill", "suffix_draft", "vision", "kv", "alias"}
 
 
 def _validate(values, model_keys=None):
@@ -42,6 +42,8 @@ def _validate(values, model_keys=None):
     out["vision"] = bool(vis) if isinstance(vis, bool) else True
     kv = values.get("kv", "int8")
     out["kv"] = kv if isinstance(kv, str) and kv in _KVS else "int8"
+    alias = values.get("alias", "")
+    out["alias"] = alias.strip()[:128] if isinstance(alias, str) else ""
     return out
 
 

@@ -475,9 +475,9 @@ function renderAbout(eng, hw, st) {
   const apiRows = [
     ["OpenAI Base URL", `${base}/v1`, true],
     ["Anthropic Base URL", base, true],
-    ["标准模型名（cc-switch 推荐）", "qwen4-35b-a3b", true],
-    ["完整量化模型名", eng.model || (active && active.model_name) || "启动模型后显示", Boolean(eng.model || (active && active.model_name))],
+    ["当前模型名", eng.model || (active && active.model_name) || "启动模型后显示", Boolean(eng.model || (active && active.model_name))],
   ];
+  if (active && active.alias) apiRows.push(["自定义 API 别名", active.alias, true]);
   if (apiKey) apiRows.push(["API 密钥", apiKey, true]);
   facts($("facts-api"), apiRows);
 }
