@@ -66,12 +66,14 @@ def catalog(models_path):
                 name = candidate.strip()
         except (OSError, ValueError, TypeError, RecursionError):
             pass
-        if data.get("arch") == "inkling2_loop":
-            order = 50
+        if data.get("arch") in ("inkling2_loop", "inkling2", "gemma4", "qwen35moe"):
+            arch = data.get("arch")
+            order = 50 if arch in ("inkling2_loop", "inkling2") else 60
             title = str(data.get("title") or name).strip()
-            detail = str(data.get("detail") or "Inkling-2-Mini").strip()
-            family = str(data.get("family") or "Inkling-2-Mini").strip()
-            theme = str(data.get("theme") or "amber").strip()
+            default_fam = "Inkling-2-Mini" if arch in ("inkling2_loop", "inkling2") else ("Gemma 4" if arch == "gemma4" else "PolyStrata")
+            detail = str(data.get("detail") or default_fam).strip()
+            family = str(data.get("family") or default_fam).strip()
+            theme = str(data.get("theme") or ("amber" if arch in ("inkling2_loop", "inkling2") else "violet")).strip()
         else:
             order, title, detail, family, theme = _metadata(name)
         entries.append(
