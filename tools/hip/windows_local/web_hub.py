@@ -419,6 +419,29 @@ class HubController:
             cached = None if refresh else self._model_meta_cache.get(entry.key)
             if cached is None:
                 folder = core.MODELS / entry.key
+                try:
+                    meta_j = json.loads((folder / "model.json").read_text(encoding="utf-8-sig"))
+                except Exception:
+                    meta_j = {}
+                if meta_j.get("arch") == "inkling2_loop":
+                    gguf_p = Path(meta_j.get("gguf") or "")
+                    sz_b = gguf_p.stat().st_size if gguf_p.is_file() else dir_size_bytes(folder)
+                    ink_df2 = ROOT / "dflash2" / "inkling-2-mini" / "dflash2.safetensors"
+                    has_df2 = ink_df2.is_file() and ink_df2.stat().st_size > 100_000_000
+                    cached = {
+                        "arch": "inkling2_loop",
+                        "size_gib": round(sz_b / (1024**3), 1),
+                        "profile": "inkling2",
+                        "ple_type": "",
+                        "cache_mode": "3072",
+                        "max_ctx_rec": "256K",
+                        "resident_tag": "全专家驻留 (3072/3072)",
+                        "profile_reason": "Inkling-2-Mini 官方 RDNA3 HIP 引擎（strata-inkling 0.1.83）" + (" · DFlash 2 已就绪" if has_df2 else " · 无草稿"),
+                        "has_mtp": False,
+                    }
+                    self._model_meta_cache[entry.key] = cached
+                    out.append({"key": entry.key, "name": entry.name, "title": entry.title, "detail": entry.detail, "family": entry.family, "theme": entry.theme, **cached})
+                    continue
                 size_gib = round(dir_size_bytes(folder) / (1024**3), 1)
                 standard = (folder / "pack", folder / "trunk.gguf", folder / "mtp")
                 legacy = (folder / "gsq-native-pack", folder / "qwen4-gsq-trunk40.gguf", folder / "mtp-q4-from-gsq")
@@ -679,9 +702,16 @@ class HubController:
         )
         serve_log = ROOT / "logs" / "serve.log"
         log_fh = serve_log.open("wb")
+        is_ink = cfg.get("arch") == "inkling2_loop"
+        run_front = Path(cfg.get("frontend_dir") or core.FRONT)
+        run_py = (run_front / "python" / "python.exe") if is_ink and (run_front / "python" / "python.exe").is_file() else core.PY
+        if is_ink:
+            child_env = dict(child_env)
+            child_env["PYTHONPATH"] = str(run_front)
+            child_env["PATH"] = os.pathsep.join([str(cfg["cwd"]), str(run_py.parent), child_env.get("PATH", "")])
         proc = subprocess.Popen(
             [
-                str(core.PY),
+                str(run_py),
                 "-B",
                 "-X",
                 "utf8",
@@ -700,7 +730,7 @@ class HubController:
                 "--parallel",
                 "1",
             ],
-            cwd=str(core.FRONT),
+            cwd=str(run_front),
             env=child_env,
             stdout=log_fh,
             stderr=subprocess.STDOUT,

@@ -55,15 +55,25 @@ def catalog(models_path):
             continue
         key = directory.name
         name = key
+        data = {}
         try:
             with (directory / "model.json").open("r", encoding="utf-8-sig") as stream:
-                data = json.load(stream)
-            candidate = data.get("name") if isinstance(data, dict) else None
+                raw = json.load(stream)
+            if isinstance(raw, dict):
+                data = raw
+            candidate = data.get("name")
             if isinstance(candidate, str) and candidate.strip():
                 name = candidate.strip()
         except (OSError, ValueError, TypeError, RecursionError):
             pass
-        order, title, detail, family, theme = _metadata(name)
+        if data.get("arch") == "inkling2_loop":
+            order = 50
+            title = str(data.get("title") or name).strip()
+            detail = str(data.get("detail") or "Inkling-2-Mini").strip()
+            family = str(data.get("family") or "Inkling-2-Mini").strip()
+            theme = str(data.get("theme") or "amber").strip()
+        else:
+            order, title, detail, family, theme = _metadata(name)
         entries.append(
             (order, name.casefold(), key.casefold(), Model(key, name, title, detail, family, theme))
         )

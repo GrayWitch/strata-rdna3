@@ -104,6 +104,36 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  folder=MODELS/key
  if folder.resolve().parent!=MODELS.resolve():raise ValueError('无效目录')
  info=json.loads((folder/'model.json').read_text(encoding='utf-8-sig'))
+ if info.get('arch')=='inkling2_loop':
+  ink_dir=ROOT/'engines/inkling';ink_exe=ink_dir/'strata-inkling.exe';ink_front=ink_dir/'frontend'
+  gguf_path=Path(info['gguf'])
+  if not gguf_path.is_file():raise FileNotFoundError('未找到 Inkling GGUF：'+str(gguf_path))
+  if not ink_exe.is_file():raise FileNotFoundError('未找到 strata-inkling 引擎：'+str(ink_exe))
+  tok_dir=Path(info.get('tokenizer') or (folder/'tokenizer'))
+  if not (tok_dir/'tokenizer.hf.json').is_file() and not (tok_dir/'tokenizer.json').is_file():
+   tok_dir.mkdir(parents=True,exist_ok=True)
+   subprocess.run([str(ink_exe),'--export-tokenizer',str(gguf_path),str(tok_dir)],check=True)
+  df2_ink=ROOT/'dflash2/inkling-2-mini/dflash2.safetensors'
+  drafter_req=str(drafter or 'auto').strip().lower()
+  use_ink_df2=(drafter_req!='off') and df2_ink.is_file() and df2_ink.stat().st_size>100_000_000
+  kv_ink='fp8' if str(kv or '').strip().lower() in ('fp8','q4_0') else 'fp16'
+  raw_aliases=[a.strip() for a in re.split(r'[,;\n]+',str(alias or '')) if a.strip()]
+  dedup=[]
+  for a in raw_aliases:
+   if a.lower() not in {x.lower() for x in dedup}:dedup.append(a)
+  exposed_name=dedup[0] if dedup else info['name']
+  aliases=dedup[1:] if len(dedup)>1 else []
+  args=['--native',str(gguf_path),'--max-context',str(int(ctx)),'--kv',kv_ink,'--draft','dflash2' if use_ink_df2 else 'off']
+  if use_ink_df2:args+=['--draft-beam','1','--draft-adapt']
+  env={}
+  if use_ink_df2:env['STRATA_INK_DFLASH2']=str(df2_ink)
+  reason=f'Inkling-2-Mini 官方 RDNA3 HIP 引擎（strata-inkling 0.1.83）；全专家 3072/3072 弹性驻留；KV={kv_ink}'
+  if use_ink_df2:reason+='；DFlash 2 草稿加速（beam=1, adapt）'
+  else:reason+='；无草稿模式'
+  if dedup:reason+='；对外 API 模型名：'+', '.join(dedup)
+  ink_effort='high' if str(effort or '').strip().lower() in ('xhigh','high','max') else str(effort or 'high').strip().lower()
+  if ink_effort not in ('none','off','low','medium','high'):ink_effort='high'
+  return dict(exe=str(ink_exe),args=args,cwd=str(ink_dir),frontend_dir=str(ink_front),tokenizer=str(tok_dir),model_name=exposed_name,aliases=aliases,trusted_origins=['http://127.0.0.1:18993','http://localhost:18993'],arch='inkling2_loop',backend='hip',log=str(ROOT/'logs/worker-inkling.log'),reasoning_effort=ink_effort,effort=ink_effort,thinking='on',preserve_thinking=True,drafting='dflash2' if use_ink_df2 else 'off',kv=kv_ink,env=env,profile='inkling2',profile_reason=reason,device=None)
  standard=(folder/'pack',folder/'trunk.gguf',folder/'mtp')
  legacy=(folder/'gsq-native-pack',folder/'qwen4-gsq-trunk40.gguf',folder/'mtp-q4-from-gsq')
  standard_complete=standard[0].is_dir() and standard[1].is_file() and standard[2].is_dir()
