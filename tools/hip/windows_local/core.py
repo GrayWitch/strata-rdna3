@@ -104,55 +104,6 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  folder=MODELS/key
  if folder.resolve().parent!=MODELS.resolve():raise ValueError('无效目录')
  info=json.loads((folder/'model.json').read_text(encoding='utf-8-sig'))
- if info.get('arch') in ('inkling2_loop','inkling2','gemma4','qwen35moe'):
-  poly_arch=str(info['arch'])
-  poly_dir=ROOT/'engines/polystrata';poly_exe=poly_dir/'strata-poly.exe';poly_front=poly_dir/'frontend';poly_rocm=poly_dir/'rocm'
-  gguf_path=Path(info['gguf'])
-  if not gguf_path.is_file():raise FileNotFoundError('未找到模型 GGUF：'+str(gguf_path))
-  if not poly_exe.is_file():raise FileNotFoundError('未找到 strata-poly 引擎：'+str(poly_exe))
-  tok_dir=Path(info.get('tokenizer') or (folder/'tokenizer'))
-  if not (tok_dir/'tokenizer.json').is_file():
-   tok_dir.mkdir(parents=True,exist_ok=True)
-   subprocess.run([str(PY),'-B','-X','utf8','-c',f'import sys; sys.path.insert(0,{str(poly_front/"tools")!r}); from strata_tokenizer import extract; extract({str(gguf_path)!r},{str(tok_dir)!r})'],cwd=str(poly_front),check=True)
-  is_ink=poly_arch in ('inkling2_loop','inkling2')
-  dspark_path=Path(info['draft_model']) if info.get('draft_model') else (poly_dir/'dspark-Inkling-2-Mini-Q8_0.gguf')
-  drafter_req=str(drafter or 'auto').strip().lower()
-  use_dspark=is_ink and (drafter_req!='off') and dspark_path.is_file() and dspark_path.stat().st_size>100_000_000
-  kv_req=str(kv or '').strip().lower()
-  if is_ink:
-   kv_poly='q8_0' if kv_req in ('q8_0','q4_0','fp8') else 'fp16'
-  elif poly_arch=='gemma4':
-   kv_poly='int8' if kv_req in ('q8_0','int8','q4_0') else 'fp16'
-  else:
-   kv_poly='q8_0' if kv_req in ('q8_0','q4_0') else 'fp16'
-  raw_aliases=[a.strip() for a in re.split(r'[,;\n]+',str(alias or '')) if a.strip()]
-  dedup=[]
-  for a in raw_aliases:
-   if a.lower() not in {x.lower() for x in dedup}:dedup.append(a)
-  exposed_name=dedup[0] if dedup else info['name']
-  aliases=dedup[1:] if len(dedup)>1 else []
-  args=['--model',str(gguf_path),'--max-context',str(int(ctx)),'--kv',kv_poly,'--vram-reserve-mib','256']
-  if use_dspark:
-   args+=['--draft-model',str(dspark_path),'--window','4']
-   draft_mode='dspark'
-  elif drafter_req=='off':
-   args+=['--no-draft','--window','1']
-   draft_mode='off'
-  else:
-   args+=['--no-draft','--window','1'] if is_ink else []
-   draft_mode='off' if is_ink else 'mtp'
-  env={'STRATA_FATTN':'1','STRATA_FDEC':'1','ROCM_PATH':str(poly_rocm),'HIP_PATH':str(poly_rocm)}
-  reason=f'PolyStrata RDNA3 HIP 引擎（strata-poly v0.2.20-poly.11）；KV={kv_poly}'
-  if use_dspark:reason+='；dSpark Q8_0 草稿加速（window=4）'
-  elif draft_mode=='off':reason+='；无草稿模式'
-  else:reason+='；原生草稿加速'
-  if dedup:reason+='；对外 API 模型名：'+', '.join(dedup)
-  req_effort=str(effort or 'high').strip().lower()
-  if is_ink:
-   poly_effort=req_effort if req_effort in ('none','minimal','low','medium','high','xhigh','max') else 'high'
-  else:
-   poly_effort='high' if req_effort in ('xhigh','max') else (req_effort if req_effort in ('none','off','low','medium','high') else 'high')
-  return dict(exe=str(poly_exe),args=args,cwd=str(poly_front),frontend_dir=str(poly_front),engine_dir=str(poly_dir),rocm_dir=str(poly_rocm),tokenizer=str(tok_dir),model_name=exposed_name,aliases=aliases,trusted_origins=['http://127.0.0.1:18993','http://localhost:18993'],arch=poly_arch,backend='hip',log=str(ROOT/'logs/worker-poly.log'),reasoning_effort=poly_effort,effort=poly_effort,thinking='on',preserve_thinking=True,drafting=draft_mode,kv=kv_poly,env=env,profile='polystrata',profile_reason=reason,device=None)
  standard=(folder/'pack',folder/'trunk.gguf',folder/'mtp')
  legacy=(folder/'gsq-native-pack',folder/'qwen4-gsq-trunk40.gguf',folder/'mtp-q4-from-gsq')
  standard_complete=standard[0].is_dir() and standard[1].is_file() and standard[2].is_dir()

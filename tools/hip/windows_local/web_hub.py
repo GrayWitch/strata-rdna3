@@ -234,10 +234,6 @@ class HubController:
         if m:
             h["expert_slots"] = int(m.group(1))
             h["expert_cache_gib"] = float(m.group(2))
-        m = re.search(r"strata-poly: loaded in [0-9.]+ s;\s*(\d+) of (\d+) routed experts in VRAM \(([0-9.]+) GiB\)", line)
-        if m:
-            h["expert_slots"] = int(m.group(1))
-            h["expert_cache_gib"] = float(m.group(3))
         if "100% VRAM resident: zero-doorbell graph" in line:
             h["zero_doorbell"] = True
         elif "the doorbell graph" in line:
@@ -423,31 +419,6 @@ class HubController:
             cached = None if refresh else self._model_meta_cache.get(entry.key)
             if cached is None:
                 folder = core.MODELS / entry.key
-                try:
-                    meta_j = json.loads((folder / "model.json").read_text(encoding="utf-8-sig"))
-                except Exception:
-                    meta_j = {}
-                if meta_j.get("arch") in ("inkling2_loop", "inkling2", "gemma4", "qwen35moe"):
-                    poly_arch = str(meta_j.get("arch"))
-                    gguf_p = Path(meta_j.get("gguf") or "")
-                    sz_b = gguf_p.stat().st_size if gguf_p.is_file() else dir_size_bytes(folder)
-                    dspark_p = ROOT / "engines" / "polystrata" / "dspark-Inkling-2-Mini-Q8_0.gguf"
-                    is_ink_m = poly_arch in ("inkling2_loop", "inkling2")
-                    has_dspark = is_ink_m and dspark_p.is_file() and dspark_p.stat().st_size > 100_000_000
-                    cached = {
-                        "arch": poly_arch,
-                        "size_gib": round(sz_b / (1024**3), 1),
-                        "profile": "polystrata",
-                        "ple_type": "",
-                        "cache_mode": "3072" if is_ink_m else "auto",
-                        "max_ctx_rec": "128K",
-                        "resident_tag": "PolyStrata 全驻留" if is_ink_m else "PolyStrata 弹性缓存",
-                        "profile_reason": "PolyStrata RDNA3 HIP 引擎（strata-poly v0.2.20-poly.11）" + (" · dSpark Q8_0 已就绪" if has_dspark else ""),
-                        "has_mtp": has_dspark or not is_ink_m,
-                    }
-                    self._model_meta_cache[entry.key] = cached
-                    out.append({"key": entry.key, "name": entry.name, "title": entry.title, "detail": entry.detail, "family": entry.family, "theme": entry.theme, **cached})
-                    continue
                 size_gib = round(dir_size_bytes(folder) / (1024**3), 1)
                 standard = (folder / "pack", folder / "trunk.gguf", folder / "mtp")
                 legacy = (folder / "gsq-native-pack", folder / "qwen4-gsq-trunk40.gguf", folder / "mtp-q4-from-gsq")
@@ -708,26 +679,15 @@ class HubController:
         )
         serve_log = ROOT / "logs" / "serve.log"
         log_fh = serve_log.open("wb")
-        is_poly = cfg.get("arch") in ("inkling2_loop", "inkling2", "gemma4", "qwen35moe")
-        run_front = Path(cfg.get("frontend_dir") or core.FRONT)
-        run_py = core.PY
-        if is_poly:
-            eng_dir = Path(cfg.get("engine_dir") or cfg["cwd"])
-            rocm_bin = Path(cfg.get("rocm_dir") or (eng_dir / "rocm")) / "bin"
-            child_env = dict(child_env)
-            child_env["PYTHONPATH"] = str(run_front)
-            child_env["ROCM_PATH"] = str(rocm_bin.parent)
-            child_env["HIP_PATH"] = str(rocm_bin.parent)
-            child_env["PATH"] = os.pathsep.join([str(eng_dir), str(rocm_bin), str(run_py.parent), child_env.get("PATH", "")])
         proc = subprocess.Popen(
             [
-                str(run_py),
+                str(core.PY),
                 "-B",
                 "-X",
                 "utf8",
                 "-u",
-                str(run_front / "serve" / "server.py") if is_poly else "-m",
-                *([] if is_poly else ["serve.server"]),
+                "-m",
+                "serve.server",
                 "--engine",
                 "strata",
                 "--config",
@@ -740,7 +700,7 @@ class HubController:
                 "--parallel",
                 "1",
             ],
-            cwd=str(run_front),
+            cwd=str(core.FRONT),
             env=child_env,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
@@ -758,7 +718,7 @@ class HubController:
             self.last_error = ""
             self._engine_highlights = {
                 "drafter_kind": cfg["drafting"],
-                "kv_mode": str(cfg.get("kv") or ("Q4_0" if kv_mode == "q4_0" else "INT8")).upper(),
+                "kv_mode": "Q4_0" if kv_mode == "q4_0" else "INT8",
                 "avx512": True,
                 "prefill_chunk": prefill,
                 "suffix_draft": suffix_draft,
