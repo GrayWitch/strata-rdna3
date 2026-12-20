@@ -35,4 +35,31 @@ constexpr bool keep_compact_kv(int64_t loaded_slots,
     return (free_bytes - grow_bytes) < floor_bytes;
 }
 
+// A compact trial fell below the reserve after touching every slot. Refund
+// both the observed deficit and the cost of restoring normal KV before retrying.
+constexpr int64_t retry_cache_bytes(int64_t size, int64_t free, int64_t target, int64_t grow, int zero_reads) {
+    if (size < 0 || free < 0 || target < 0 || grow < 0 || zero_reads < 0) return 0;
+    if (free >= target || grow <= 0) return 0;
+    if (size == 0) return 0;
+
+    int64_t refund = target - free;
+    if (refund >= size) return 0;
+
+    if (grow >= size - refund) return 0;
+    refund += grow;
+
+    constexpr int64_t kChunk = 64LL * 1024LL * 1024LL;
+    if (kChunk >= size - refund) return 0;
+    refund += kChunk;
+
+    if (free < 16LL * 1024LL * 1024LL) {
+        const int64_t minimum = (zero_reads == 1 || zero_reads == 2)
+            ? 1024LL * 1024LL * 1024LL
+            : size / 4LL;
+        if (refund < minimum) refund = minimum;
+    }
+
+    return refund >= size ? 0 : size - refund;
+}
+
 } // namespace strata::core

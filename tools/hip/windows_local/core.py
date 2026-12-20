@@ -26,7 +26,7 @@ def add(main,ple):
  name=re.sub('[^a-zA-Z0-9._-]+','_',main.stem.split('-00001-of-')[0])[:64]+'-'+kind
  dest=MODELS/name
  if dest.exists():raise ValueError('此模型已存在：'+name)
- shared=ple.resolve()==(MODELS/'GSQ/ple.gguf').resolve() and kind=='Q8_0'
+ shared=ple.resolve()==(MODELS/'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0/ple.gguf').resolve() and kind=='Q8_0'
  need=main.stat().st_size+(0 if shared else ple.stat().st_size)+(4<<30)
  if shutil.disk_usage(MODELS).free<need:raise ValueError('空间不足，至少预留 %.1f GiB'%(need/2**30))
  temp=Path(tempfile.mkdtemp(prefix='.import-',dir=MODELS))
@@ -36,7 +36,7 @@ def add(main,ple):
   log('3/5  制作原生权重包与分词器');run(FRONT/'tools/iq_pack.py','--gguf',temp/'trunk.gguf','--out',temp/'pack','--compat-bf16')
   log('4/5  提取 MTP 草稿模型');run(ROOT/'make-draft.py','--gguf',main,'--out',temp/'mtp')
   if shared:
-   log('5/5  复用本机 GSQ 的 Q8 PLE 表（硬链接）');os.link(ple,temp/'ple.gguf')
+   log('5/5  复用本机 Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0 的 Q8 PLE 表（硬链接）');os.link(ple,temp/'ple.gguf')
   else:
    log('5/5  复制 PLE 表');shutil.copyfile(ple,temp/'ple.gguf')
   (temp/'model.json').write_text(json.dumps({'name':name}),encoding='utf8');temp.rename(dest)
@@ -171,6 +171,10 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  if kv_mode not in ('int8','q4_0'):kv_mode='int8'
  if kv_mode=='q4_0':reason+='；手动启用 Q4 KV 缓存（--kv q4_0，更省显存但有轻微长文精度折损）'
  args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv',kv_mode,'--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(eff_spec)]
+ use_tail_cache=os.environ.get('STRATA_LOCAL_PROMPT_CACHE_TAIL','1')!='0'
+ if use_tail_cache:
+  args+=['--prompt-cache-tail']
+  reason+='；启用多轮尾缓存 v2（--prompt-cache-tail + KEEP_RECENT_TAIL）'
  if use_df2:args+=['--draft-conf','0.35','--suffix-draft',str(sf_val)]
  elif drafting_mode=='off':args+=['--suffix-draft','0']
  else:args+=['--spec-min-p','0.5','--mtp-q4','proj','--suffix-draft',str(sf_val)]
@@ -182,6 +186,8 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  for p in req_files:
   if not p.exists():raise FileNotFoundError(str(p))
  env['STRATA_ARENA_PIN_GIB']='8'
+ if use_tail_cache:env['STRATA_KEEP_RECENT_TAIL']='1'
+ if os.environ.get('STRATA_LOCAL_AUTO_RESIDENCY','1')!='0':env['STRATA_AUTO_RESIDENCY']='1'
  cache_suffix=f'-pf{prefill}' if prefill!=2048 else ''
  if prefill==8192 and os.environ.get('STRATA_LOCAL_XL_PCIE_KERNEL')=='1':
   args+=['--pcie-mode','kernel']

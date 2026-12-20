@@ -106,7 +106,6 @@
 #include "strata/program/draft_kv_plan.hpp"
 #include "strata/program/message_boundary.hpp"
 #include "strata/spec/draft_policy.hpp"
-#include "strata/spec/priced_prefix.hpp"
 #include "strata/spec/draft_source.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 #include "strata/spec/spec_start.hpp"
@@ -7648,7 +7647,15 @@ int main(int argc, char** argv) {
         int fake_fails = std::getenv("STRATA_TEST_CACHE_FAIL") ? std::atoi(std::getenv("STRATA_TEST_CACHE_FAIL")) : 0;
         int failed = 0;
         int zero_reads = 0;
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+        const bool log_budget = normal_kv_floor > 0 && std::getenv("STRATA_RESIDENCY_TRACE") != nullptr;
+        int allocation_count = 0;
+        using BudgetClock = std::chrono::steady_clock;
+#endif
         for (int attempt = 0;; ++attempt) {
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            const auto t0 = log_budget ? BudgetClock::now() : BudgetClock::time_point{};
+#endif
             bool ok = false;
             if (fake_fails > 0) {
                 --fake_fails;
@@ -7658,6 +7665,13 @@ int main(int argc, char** argv) {
                     ? xcache.open(o.expert_cache, g.n_layers, g.n_expert, (int64_t) strata::kernels::cpu::expert_layout().max_blob, err)
                     : xcache.open_sized(sized_slots, g.n_layers, g.n_expert, err);
             }
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            const auto t1 = log_budget ? BudgetClock::now() : BudgetClock::time_point{};
+            if (log_budget)
+                std::fprintf(stderr, "strata cache trial: try=%d bytes=%lld open_ms=%.2f ok=%d\n",
+                             ++allocation_count, (long long) cache_bytes(),
+                             std::chrono::duration<double, std::milli>(t1 - t0).count(), (int) ok);
+#endif
             if (!ok) {
                 // Issue #60: on Windows a device allocation is also charged to the system commit (RAM + page file),
                 // so with a small page file the cache's one big cudaMalloc fails while the VRAM is free.  An auto
@@ -7705,6 +7719,10 @@ int main(int argc, char** argv) {
             free_b = strata::core::device_free_bytes(); (void) total_b;
             const int64_t want = ((int64_t) o.vram_reserve_mib << 20) + pipe_first;
 #if defined(STRATA_HIP_RESIDENCY_PROBE)
+            if (log_budget)
+                std::fprintf(stderr, "strata cache trial: try=%d touch_sync_ms=%.2f free_mib=%lld\n",
+                             allocation_count, std::chrono::duration<double, std::milli>(BudgetClock::now() - t1).count(),
+                             (long long) (free_b >> 20));
             if (normal_kv_floor) {
                 const int64_t chunks = strata::core::qsa_kv_elastic_need(normal_kv_floor);
                 const uint64_t gran = strata::core::vmm_granularity();
@@ -7715,12 +7733,21 @@ int main(int argc, char** argv) {
                                  (long long) g_q4ctx_kv_floor, (long long) all_slots, (long long) (free_b >> 20),
                                  (long long) (want >> 20), (long long) (delta >> 20));
                     normal_kv_floor = 0;
-                } else if ((int64_t) free_b < want || delta <= 0) {
-                    // Release the tentative cache first. Retry under the original KV layout and
-                    // run the unmodified write-back check; no lessening of the requested reserve.
+                } else if (delta <= 0) {
+                    // No reliable growth estimate: keep the ordinary sizing retry intact.
                     xcache.close();
+                    if (!restore_kv("unknown growth")) return 1;
+                    --attempt;
+                    continue;
+                } else if ((int64_t) free_b < want) {
+                    if (free_b < ((size_t) 16 << 20)) ++zero_reads;
+                    const auto keep = strata::core::retry_cache_bytes(xcache.bytes(), (int64_t) free_b,
+                                                                      want, delta, zero_reads);
+                    xcache.close();
+                    // Growth can fail mid-pool; never proceed with partially restored state.
                     if (!restore_kv("insufficient headroom")) return 1;
-                    --attempt;  // the tentative allocation does not consume a normal retry
+                    if (!shrink_to(keep)) break;
+                    --attempt;   // still check the resized allocation after touching it
                     continue;
                 } else {
                     // pool_grow initializes every new physical chunk and synchronizes. Touch the
@@ -12751,10 +12778,12 @@ int main(int argc, char** argv) {
                     ? strata::program::conv_cache::spread_victim(lens.data(), stamps.data(), stamps.size(),
                                                                  o.prompt_cache, tail_flags.get(), pin_flags.get())
                     : retain_tail
-                    ? strata::program::conv_cache::recent_tail_victim(stamps.data(), stamps.size(), o.prompt_cache,
-                                                                     tail_flags.get(), pin_flags.get())
+                    ? strata::program::conv_cache::spread_recent_tail_victim_v2(lens.data(), stamps.data(), stamps.size(),
+                                                                               o.prompt_cache, tail_flags.get(),
+                                                                               pin_flags.get())
                     : strata::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache,
                                                                    tail_flags.get(), pin_flags.get());
+                strata::program::conv_cache::forget_evicted_tail(tail_ckpt_len, is_tail[victim] != 0);
                 ckpt_pool.give(std::move(checks[victim]));   // (STRATA_CKPT_POOL; else nothing)
                 checks.erase(checks.begin() + (std::ptrdiff_t) victim);
             }
@@ -14972,16 +15001,7 @@ int main(int argc, char** argv) {
         const bool spec_cost = [] { const char* v = std::getenv("STRATA_SPEC_COST"); return v != nullptr && v[0] == '1'; }();   // cost-aware MTP window (A/B arm)
         strata::spec::DraftPolicy::ChainState chain_st;
         int chain_rows = 1;   // the window the cost-aware rule kept in the MTP chain just drafted
-        // One-card, serial DFlash2 only. Do not mix its probability history with an MTP fallback.
-#if defined(STRATA_HAVE_DFLASH2) && defined(STRATA_USE_HIP) && defined(_WIN32)
-        const char* df2_price = std::getenv("STRATA_DF2_COST");
-        const bool price_block = df2_price && std::strcmp(df2_price, "1") == 0 && use_df2 && !use_mtp &&
-            !multi_gpu && !o.batch && !o.pipeline_windows && !o.lookup_chain && o.draft_conf > 0.0 &&
-            S_mtp >= 2 && S_mtp <= strata::spec::DraftPolicy::kMaxT;
-#else
-        constexpr bool price_block = false;
-#endif
-        policy.set_robust(spec_cost || price_block);
+        policy.set_robust(spec_cost);
         if (spec_cost && use_mtp)
             mtp.set_chain_rule([&](int idx, float pj) {
                 const bool k = policy.keep_draft(chain_st, idx, pj, S_mtp);
@@ -19272,7 +19292,6 @@ int main(int argc, char** argv) {
             }
             bool first_window = true;
             int64_t produced_n = 0, sfx_windows = 0, sfx_drafts = 0, sfx_ok = 0;
-            int64_t priced_rounds = 0, priced_cuts = 0;
             int64_t chain_windows = 0, chain_drafts = 0, chain_ok = 0;   // --lookup-chain's own counts
             int64_t t2_rej[8] = {}, t2_hit[8] = {};   // STRATA_MTP_TOP2: rejections inside the MTP drafts by depth, runner-up hits
             int64_t dp_tested[8] = {}, dp_ok[8] = {};   // STRATA_SPEC_DEPTH=1: MTP drafts tested / accepted by depth
@@ -19316,6 +19335,9 @@ int main(int argc, char** argv) {
             const int64_t decode_look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
             const int64_t offload0 = drive.d.offload_entries;   // #588
             pcie_auto.mark(drive.d.ms_run, drive.d.multi_misses);   // the prompt's windows are not the decode's
+            // #879: with ckpt=0 no checkpoint_at() syncs the prompt boundary; make sure the prompt/refill/streamed-KV
+            // setup is quiescent before the first decode window (and any lazy graph capture) runs.
+            if (!req_ckpt) (void) cudaDeviceSynchronize();
             if (cancelled) finish = nf_hit ? "nonfinite" : "cancel";
             // ======== --pipeline-windows 2: the decode windows with the two cards overlapped ========
             // Stage 0 (the first card) runs window K+1 while stage 1 verifies window K, on the guess that K is accepted
@@ -20050,11 +20072,6 @@ int main(int argc, char** argv) {
                     T = 1;
                     double chain = 1.0;
                     while (T < S_mtp && (chain *= (double) dprob[(size_t) T - 1]) >= o.draft_conf) ++T;
-                    if (price_block && !first_window && priced_rounds >= 32 && T > 1) {
-                        const int width = strata::spec::priced_prefix(policy, dprob.data(), T);
-                        priced_cuts += width < T;
-                        T = width;
-                    }
                 }
                 if (first_window) T = merge_T > 0 ? merge_T : 1;
                 std::copy(dprob.begin(), dprob.begin() + (std::ptrdiff_t) std::min<size_t>(dprob.size(), 8), dwin_s.begin());
@@ -20499,10 +20516,6 @@ int main(int argc, char** argv) {
                     std::printf("ERR %s\n", err.c_str());
                     return 1;
                 }
-                if (price_block && df2_round && timed_round && !from_sfx && !eos) {
-                    ++priced_rounds;
-                    policy.observe_probs(dwin_s.data(), T_mtp - 1, a);
-                }
                 if (spec_cost && use_mtp && timed_round && !from_sfx) policy.observe_probs(dwin_s.data(), T_mtp - 1, a);
                 if (timed_round && !eos && chain_n == 0)
                     policy.observe(from_sfx, T, a, sfx_match,
@@ -20515,8 +20528,6 @@ int main(int argc, char** argv) {
                 x = outv[(size_t) a];
                 p += a + 1;
             }
-            if (price_block) std::fprintf(stderr, "strata draft cost: %lld observations, %lld shortened proposals\n",
-                                          (long long) priced_rounds, (long long) priced_cuts);
             // GEN hold=N:ID reached (ID not emitted): the server wraps up the thinking or asks for more
             // (a --batch admission is a GEN of one token whose hold may be that one token: the slot must not start then)
             if (req_hold_on && std::strcmp(finish, "length") == 0 && produced_n >= req_hold_n && (produced_n < max_new || admit_slot >= 0)) finish = "hold";

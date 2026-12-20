@@ -104,10 +104,10 @@
       id: "ultra512",
       title: "超长资料极限模式",
       badge: "512K",
-      desc: "一次装入约 36 万汉字超长资料，推荐搭配 GSQ（实测零门铃满分）。",
-      spec: "512K (≈36万字) · DFlash2 · 推荐 GSQ",
+      desc: "一次装入约 36 万汉字超长资料，推荐搭配 Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0（实测零门铃满分）。",
+      spec: "512K (≈36万字) · DFlash2 · 推荐 IQ3_XXS-PLE-Q8_0",
       cfg: {ctx: "512K", drafter: "dflash2", prefill: 6144, effort: "xhigh", suffix_draft: true},
-      preferModel: "GSQ",
+      preferModel: "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0",
     },
     {
       id: "light",
@@ -351,13 +351,14 @@
     const ctx = hub.selected.ctx;
     const pf = Number(hub.selected.prefill);
     const prof = m ? m.profile : "generic";
-    const hasGsq = Boolean(s && (s.models || []).some((x) => x.key === "GSQ"));
+    const GSQ_KEY = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0";
+    const hasGsq = Boolean(s && (s.models || []).some((x) => x.key === GSQ_KEY));
 
     if (ctx === "512K" && prof !== "gsq") {
       tone = "warn";
-      msg = `提示：512K 超长上下文仅在 GSQ 上实测 100% 零门铃满分通过；${m ? m.title : "当前模型"}在 512K 下显存与内存可能吃紧。`;
+      msg = `提示：512K 超长上下文仅在 ${GSQ_KEY} 上实测 100% 零门铃满分通过；${m ? m.title : "当前模型"}在 512K 下显存与内存可能吃紧。`;
       if (hasGsq) {
-        adviceAction = {label: "一键切到 GSQ 模型", run: () => { hub.selected.model = "GSQ"; renderAll(); }};
+        adviceAction = {label: "一键切到 IQ3_XXS-PLE-Q8_0", run: () => { hub.selected.model = GSQ_KEY; renderAll(); }};
       }
     } else if (pf === 8192 && (ctx === "256K" || ctx === "512K") && (prof === "xl" || prof === "kquants")) {
       tone = "warn";

@@ -2,8 +2,8 @@
 // bit against the gathered MMQ the prompt path runs today (experts copied `expert_bytes` apart, a zeroed 4096-byte
 // tail after the last one).
 //
-// Part 1, HIP q4_lite expert shapes (IQ3_S/IQ3_XXS/IQ2 gate-up [1024, 2048] and down [2048, 512]); CUDA retains
-// the original pack shapes and nine-type coverage: random valid expert matrices at scattered 256-aligned addresses, each
+// Part 1, per product type (IQ3_S gate/up [1280, 2560], IQ4_NL and Q8_0 down [2560, 640], and every other type with a
+// pointer-table instance, at its pack shape): random valid expert matrices at scattered 256-aligned addresses, each
 // followed by a guard filled with an fp16 NaN pattern (0xFF 0x7C); prep_group zeroes the over-read bytes, then the
 // table launch; memcmp of the whole output (pre-filled with a NaN pattern in both runs) against the gathered launch.
 // Sweep: 1..16 experts with mixed row counts {0,1,7,8,9,31,64,100,512,1000}; max_rows from 1 to 1000 so that every
@@ -20,7 +20,7 @@
 // once with the full groups in row-count order (mmq_resident_sort_rows, the partial group kept): every token's
 // product row bitwise equal, when mmq::whole_tiles says so for this card (else only reported). Sorting the partial
 // group too (STRATA_MMQ_RESIDENT_SORT_NE) is reported, not required.
-// Exit 77 without the required CUDA/HIP device or without the pointer-table build.
+// Exit 77 without a CUDA device of sm_80 or newer or without the pointer-table build.
 #include "strata/prefill/moe_mmq.hpp"
 
 #include "ggml.h"
@@ -290,36 +290,22 @@ void sweep(mmq::Context& ctx, const Shape& sh, bool full, std::mt19937& rng, cud
     }
 }
 
-// Part 3: groups as prefill.cpp's walk builds them, both products (HIP includes the 21-row all/partial-resident mixes)
+// Part 3: groups as prefill.cpp's walk builds them, both products
 struct Pair {
     ggml_type gu, d;
 };
 void group_case(mmq::Context& ctx, const Pair& pr, const std::vector<int>& cnt, const std::vector<char>& direct,
                 bool group_gather, int flush_at, std::mt19937& rng, cudaStream_t s, const char* label) {
     const int n = (int) cnt.size();
-#if defined(GGML_USE_HIP)
-    const Shape gs{pr.gu, 1024, 2048, "gate/up"}, ds{pr.d, 2048, 512, "down"};
-    const size_t gub = mmq::matrix_bytes((int) pr.gu, 1024, 2048), db = mmq::matrix_bytes((int) pr.d, 2048, 512);
-#else
     const Shape gs{pr.gu, 1280, 2560, "gate/up"}, ds{pr.d, 2560, 640, "down"};
     const size_t gub = mmq::matrix_bytes((int) pr.gu, 1280, 2560), db = mmq::matrix_bytes((int) pr.d, 2560, 640);
-#endif
     const size_t up_off = gub / 2, down_off = gub, bytes = gub + db;
-#if defined(GGML_USE_HIP)
-    const size_t over = mmq::overread_bytes((int) pr.d, 512);
-#else
     const size_t over = mmq::overread_bytes((int) pr.d, 640);
-#endif
     // native blobs, each in its own place: direct ones in "cache slots" with a guard, gathered ones elsewhere
     std::vector<std::vector<uint8_t>> blob((size_t) n, std::vector<uint8_t>(bytes));
     for (auto& b : blob) {
-#if defined(GGML_USE_HIP)
-        fill_matrix(b.data(), pr.gu, 1024, 2048, rng);
-        fill_matrix(b.data() + down_off, pr.d, 2048, 512, rng);
-#else
         fill_matrix(b.data(), pr.gu, 1280, 2560, rng);
         fill_matrix(b.data() + down_off, pr.d, 2560, 640, rng);
-#endif
     }
     const size_t stride = (bytes + mmq::kSlotGuard + 255) / 256 * 256;
     Dev arena((size_t) n * (stride + 4 * 256) + 4096);
@@ -332,17 +318,9 @@ void group_case(mmq::Context& ctx, const Pair& pr, const std::vector<int>& cnt, 
         o += stride;
         upload(at[(size_t) z], blob[(size_t) z].data(), bytes, "blob");
     }
-#if defined(GGML_USE_HIP)
-    Acts ag(pr.gu, 2048, cnt, rng, s), ad(pr.d, 512, cnt, rng, s);
-#else
     Acts ag(pr.gu, 2560, cnt, rng, s), ad(pr.d, 640, cnt, rng, s);
-#endif
     const int64_t mr = std::max<int64_t>(1, max_of(cnt));
-#if defined(GGML_USE_HIP)
-    const size_t out_g = (size_t) std::max<int64_t>(1, ag.total) * 1024 * 4, out_d = (size_t) std::max<int64_t>(1, ad.total) * 2048 * 4;
-#else
     const size_t out_g = (size_t) std::max<int64_t>(1, ag.total) * 1280 * 4, out_d = (size_t) std::max<int64_t>(1, ad.total) * 2560 * 4;
-#endif
     // reference: today's walk (gather at q, two tail memsets)
     Dev rgu((size_t) G * gub + TAIL), rd((size_t) G * db + TAIL), ref_g(out_g), ref_d(out_d);
     fill_nan(rgu.b(), rgu.n);
@@ -536,78 +514,35 @@ std::vector<int> skewed_counts(int n, int lo, int hi, std::mt19937& rng) {
 
 int main() {
     try {
-        [[maybe_unused]] int dev = 0;
+        int dev = 0;
         cudaDeviceProp prop{};
-#if defined(GGML_USE_HIP)
-        int count = 0;
-        if (cudaGetDeviceCount(&count) != cudaSuccess || count != 1 ||
-            cudaGetDeviceProperties(&prop, 0) != cudaSuccess || std::strncmp(prop.gcnArchName, "gfx1100", 7) != 0 ||
-            (prop.gcnArchName[7] != '\0' && prop.gcnArchName[7] != ':')) {
-            std::printf("needs one HIP gfx1100 device: skipped\n");
-            return 77;
-        }
-#else
         if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess || prop.major < 8) {
             std::printf("needs a CUDA device of sm_80 or newer: skipped\n");
             return 77;
         }
-#endif
         if (!mmq::built() || !mmq::tab_built()) {
             std::printf("no pointer-table MMQ in this build: skipped\n");
             return 77;
         }
-#if defined(GGML_USE_HIP)
-        std::printf("%s (%s, %d compute units)\n", prop.name, prop.gcnArchName, prop.multiProcessorCount);
-#else
         std::printf("%s (sm_%d%d, %d SMs)\n", prop.name, prop.major, prop.minor, prop.multiProcessorCount);
-#endif
         cudaStream_t s;
         ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
         mmq::Context ctx;
         std::mt19937 rng(20261011);
-        // CUDA keeps the established sm_86 shapes and nine-type coverage unchanged.
-#if defined(GGML_USE_HIP)
-        const Shape main_shapes[] = {
-            {GGML_TYPE_IQ3_S, 1024, 2048, "gate/up"}, {GGML_TYPE_IQ3_XXS, 1024, 2048, "gate/up"},
-            {GGML_TYPE_IQ2_XXS, 1024, 2048, "gate/up"}, {GGML_TYPE_IQ2_XS, 1024, 2048, "gate/up"},
-            {GGML_TYPE_IQ2_S, 1024, 2048, "gate/up"}, {GGML_TYPE_IQ3_S, 2048, 512, "down"},
-            {GGML_TYPE_IQ3_XXS, 2048, 512, "down"}, {GGML_TYPE_IQ2_XXS, 2048, 512, "down"},
-            {GGML_TYPE_IQ2_XS, 2048, 512, "down"}, {GGML_TYPE_IQ2_S, 2048, 512, "down"}};
-        // HIP direct mode is deliberately limited to the five tested q4_lite IQ types and these row counts.
-        for (const ggml_type t : {GGML_TYPE_Q5_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q5_1, GGML_TYPE_Q6_K}) {
-            if (mmq::tab_fits((int) t, 1024) || mmq::tab_fits((int) t, 2048)) {
-                std::printf("FAIL: %s reports a pointer table (only the nine tested types have one)\n", ggml_type_name(t));
-                return 1;
-            }
-        }
-        // Guard sizing must cover the compiled MMQ tile's over-read for every q4_lite shape.
-        for (const Shape& sh : main_shapes) {
-            const size_t ov = mmq::overread_bytes((int) sh.t, sh.cols);
-            if (ov > mmq::kSlotGuard) {
-                std::printf("FAIL: %s over-read %zu B (at most %zu)\n", ggml_type_name(sh.t), ov, mmq::kSlotGuard);
-                return 1;
-            }
-        }
-        for (const Shape& sh : main_shapes) {
-            if (!mmq::tab_fits((int) sh.t, sh.rows)) {
-                std::printf("FAIL: no pointer-table MMQ for %s\n", ggml_type_name(sh.t));
-                return 1;
-            }
-            std::printf("%-8s %-7s over-read past the matrix: %zu B\n", ggml_type_name(sh.t), sh.role,
-                        mmq::overread_bytes((int) sh.t, sh.cols));
-            sweep(ctx, sh, sh.t == GGML_TYPE_IQ3_S, rng, s);
-        }
-#else
-        // Original CUDA coverage: pack shapes plus all nine table types and the sm_86 guard values.
+        // the pack's three formats, fully; every other type with an instance, a shorter sweep
         const Shape main_shapes[] = {{GGML_TYPE_IQ3_S, 1280, 2560, "gate/up"},
                                      {GGML_TYPE_IQ4_NL, 2560, 640, "down"},
                                      {GGML_TYPE_Q8_0, 2560, 640, "down"}};
+        // the types without a pointer table (the optional Q5_0 / K-quant instances) must keep the gather
         for (const ggml_type t : {GGML_TYPE_Q5_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q5_1, GGML_TYPE_Q6_K}) {
             if (mmq::tab_fits((int) t, 1280) || mmq::tab_fits((int) t, 2560)) {
                 std::printf("FAIL: %s reports a pointer table (only the nine tested types have one)\n", ggml_type_name(t));
                 return 1;
             }
         }
+        // the over-read each guard must cover: within kSlotGuard, and on sm_86 the values the guards were sized for
+        // (256-value K tiles: 640 columns are 20 blocks of 32, so the last tile reads 4 blocks more - 4 x 18 B of
+        // IQ4_NL, 4 x 34 B of Q8_0; 2560 columns end on a tile)
         const size_t want_over[] = {0, 72, 136};
         for (size_t i = 0; i < 3; ++i) {
             const Shape& sh = main_shapes[i];
@@ -632,21 +567,15 @@ int main() {
                                {GGML_TYPE_IQ4_XS, 1280, 2560, "gate/up"},  {GGML_TYPE_Q8_0, 1280, 2560, "gate/up"},
                                {GGML_TYPE_IQ4_NL, 1280, 2560, "gate/up"},  {GGML_TYPE_Q2_0, 2560, 640, "down"}};
         for (const Shape& sh : other) {
-            if (!mmq::tab_fits((int) sh.t, sh.rows)) {
+            if (!mmq::tab_fits((int) sh.t, sh.rows)) {   // all nine types have an instance (CMake's tab types)
                 std::printf("FAIL: no pointer-table MMQ for %s %s\n", ggml_type_name(sh.t), sh.role);
                 return 1;
             }
             sweep(ctx, sh, false, rng, s);
         }
-#endif
         // Part 3
         const int f0 = g_fail, c0 = g_cases;
-#if defined(GGML_USE_HIP)
-        for (const Pair pr : {Pair{GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_S}, Pair{GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_XXS},
-                              Pair{GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_XXS}}) {
-#else
         for (const Pair pr : {Pair{GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL}, Pair{GGML_TYPE_IQ3_S, GGML_TYPE_Q8_0}}) {
-#endif
             for (int gg = 0; gg < 2; ++gg) {
                 const bool group_gather = gg == 1;
                 // alternating direct / gathered, last entry direct
@@ -659,13 +588,6 @@ int main() {
                 // every entry direct (ns == 0: no tails), and every entry gathered
                 group_case(ctx, pr, {12, 40, 0, 7}, {1, 1, 1, 1}, group_gather, -1, rng, s, "all direct");
                 group_case(ctx, pr, {12, 40, 0, 7}, {0, 0, 0, 0}, group_gather, 1, rng, s, "all gathered");
-#if defined(GGML_USE_HIP)
-                // Distinct end-of-group mixes used by q4_lite routing: all 21 rows resident, and 18/21 resident.
-                group_case(ctx, pr, {3, 2, 4, 1, 5, 3, 3}, {1, 1, 1, 1, 1, 1, 1}, group_gather, 3, rng, s,
-                           "21/21 resident rows");
-                group_case(ctx, pr, {3, 2, 4, 1, 5, 3, 3}, {1, 1, 1, 1, 1, 1, 0}, group_gather, 4, rng, s,
-                           "18/21 resident rows");
-#endif
                 // one entry
                 group_case(ctx, pr, {1000}, {1}, group_gather, -1, rng, s, "one direct entry");
                 // random mixes
@@ -682,14 +604,8 @@ int main() {
         std::printf("mixed groups: %d comparisons, %s\n", g_cases - c0, g_fail == f0 ? "all bitwise identical" : "FAILURES");
         // Part 4
         const int f4 = g_fail, c4 = g_cases;
-#if defined(GGML_USE_HIP)
-        const Shape order_shapes[] = {{GGML_TYPE_IQ3_S, 1024, 2048, "gate/up"},
-                                      {GGML_TYPE_IQ3_XXS, 1024, 2048, "gate/up"},
-                                      {GGML_TYPE_IQ2_XS, 2048, 512, "down"}};
-#else
         const Shape order_shapes[] = {{GGML_TYPE_IQ3_S, 1280, 2560, "gate/up"}, {GGML_TYPE_IQ4_XS, 1280, 2560, "gate/up"},
                                       {GGML_TYPE_IQ4_NL, 2560, 640, "down"},   {GGML_TYPE_Q8_0, 2560, 640, "down"}};
-#endif
         for (const Shape& sh : order_shapes) {
             const bool whole = mmq::whole_tiles((int) sh.t, sh.rows, G);
             std::printf("%-8s %-7s whole_tiles(%d experts): %s\n", ggml_type_name(sh.t), sh.role, G, whole ? "yes" : "no");

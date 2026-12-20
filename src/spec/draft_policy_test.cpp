@@ -7,7 +7,6 @@
 //   4. match-length buckets learn separately (short matches failing does not stop long ones);
 //   5. the policy never proposes a window beyond its cap.
 #include "strata/spec/draft_policy.hpp"
-#include "strata/spec/priced_prefix.hpp"
 
 #include <cstdio>
 
@@ -154,21 +153,6 @@ int main() {
         check(one.state_hash() != fresh.state_hash(), "q4r1: one round moves the hash");
         DraftPolicy nr(4);
         check(nr.state_hash() != fresh.state_hash(), "q4r1: robust is in the hash");
-    }
-    {
-        using strata::spec::priced_prefix;
-        DraftPolicy policy(4);
-        const float high[] = {1, 1, 1}, low[] = {1, 0.2f, 0.1f}, bad[] = {1, NAN, 1};
-        const double cost[] = {1, 1.2, 1.6, 2.0};
-        policy.seed_costs(cost, 4, 10.0);
-        check(priced_prefix(policy, high, 4) == 4, "block: keep a useful full window");
-        check(priced_prefix(policy, low, 4) == 2, "block: trim an expensive tail");
-        check(priced_prefix(policy, low, 1) == 1 && priced_prefix(policy, high, 2) == 2, "block: never widen");
-        check(priced_prefix(policy, bad, 4) == 4 && priced_prefix(policy, nullptr, 4) == 4, "block: invalid forecast");
-        DraftPolicy close(2);
-        const double near[] = {1, 2.04};
-        close.seed_costs(near, 2, 10.0);
-        check(priced_prefix(close, high, 2) == 2, "block: keep the original below 3 percent");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

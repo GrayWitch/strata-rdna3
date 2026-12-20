@@ -63,6 +63,18 @@ int main() {
     CHECK(!keep_compact_kv(5, 5, H, H - 1000, H - 1001, H - 2000));
     CHECK( keep_compact_kv(5, 5, H, H - 1000, H, H - 2000));
 
+    using strata::core::retry_cache_bytes;
+    constexpr int64_t mb = 1LL << 20;
+    CHECK(retry_cache_bytes(12000*mb, 2900*mb, 3000*mb, 368*mb, 0) == 11468*mb);
+    CHECK(retry_cache_bytes(12000*mb, 2900*mb, 3000*mb, 0, 0) == 0);
+    CHECK(retry_cache_bytes(12000*mb, 3000*mb, 3000*mb, 368*mb, 0) == 0);
+    CHECK(retry_cache_bytes(12000*mb, 0, 100*mb, 1*mb, 1) == 10976*mb);
+    CHECK(retry_cache_bytes(12000*mb, 0, 100*mb, 1*mb, 3) == 9000*mb);
+    CHECK(retry_cache_bytes(12000*mb, 0, 3000*mb, 368*mb, 1) == 8568*mb);
+    CHECK(retry_cache_bytes(M, 0, M - 1, 2, 1) == 0);
+    CHECK(retry_cache_bytes(M, 20*mb, 20*mb+1, 1, 0) == M - 64*mb - 2);
+    CHECK(retry_cache_bytes(100*mb, 20*mb, 55*mb, mb, 0) == 0);
+
     std::printf("all tests passed\n");
     return 0;
 }

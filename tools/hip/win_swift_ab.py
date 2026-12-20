@@ -98,7 +98,7 @@ LOG_METRICS = {
     "non_finite_logits": re.compile(r"non[- ]finite logits?", re.I),
     "vram_free_mib": re.compile(r"(-?\d+) MiB of VRAM free with everything loaded", re.I),
 }
-GSQ_MODEL_KEY = "GSQ"
+GSQ_MODEL_KEY = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0"
 GSQ_MODEL_NAME = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0"
 
 
