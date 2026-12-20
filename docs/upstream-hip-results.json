@@ -1,0 +1,569 @@
+{
+  "meta": {
+    "host": "RX 7900 XT 20 GB gfx1100 / Ryzen 7 9800X3D / 32 GB RAM / Windows / driver 32.0.32029.2010",
+    "compiler": "HIP clang 24.0.0 Release q4_lite, KQUANTS and PREFILL_MMQ ON, MMQ_TAB OFF",
+    "base": "8f5583147ef971e2d4cda0a6326bd69f589f4b89 + existing local edits + cdd3b97a0 (pre log wording change)",
+    "upstream": "39f2e5d497b83461f485067f02a244e0c720ea71",
+    "A": "rolled dot OFF",
+    "B": "rolled dot ON (IQ3_S, IQ3_XXS, IQ4_XS, IQ4_NL, Q8_0)",
+    "sha256": {
+      "A": "97f0f40aa6cbc291c555d6172fd73c5f8738819fd2e4a5daf1138803d90cdb72",
+      "B": "58b980ea6e2fbaac84722531454dee1207e7e7e69799d6e8d99182b91b13eea9",
+      "control": "f31c7dc6de6d907797736df7f40160b2a53d430ef9b95dd7ed3a5656678fd1e0",
+      "nemochonk": "da47fe2e5fae8d84491786c3a47669632964ee4b9371c3e0fe93c09716488982"
+    },
+    "common": "direct --serve, --max-context 131072 --kv int8 --kv-grow --expert-cache auto --vram-reserve-mib 2048 --spec 4 --mtp-q4 proj --spec-min-p 0.5 --suffix-draft 0, STRATA_ARENA_PIN_GIB=8, prior profile, local MTP. Synthetic IDs: Python random.Random(seed).randint(500,9000). Not quality or human text."
+  },
+  "kv_method": "A, prefill 4096, conversation-cache-slots 2, cache-mib 2048, min-tokens 1024. 67584 (seeds 517/518/519), [101,102,103]*35, original 67584. swift-mtp=round 1. swift-long: seed 519 with 66000 middle IDs; swift-off: seed 519 slots=0.",
+  "kv": {
+    "swift-mtp": {
+      "same_output": true,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 17201.2,
+          "decode_ms": 97.8,
+          "reused": 0,
+          "output_sha256": "18639b4c29ad719ff61caad3df213810af1da9ceb71a9e84168c2298be266dd1"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 421.3,
+          "decode_ms": 87.7,
+          "reused": 0,
+          "output_sha256": "42be84402f843c1439d2b60caabf6bcfff5d6ad1aa024d2dcd586f1ca449db04"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 833.0,
+          "decode_ms": 89.1,
+          "reused": 65536,
+          "output_sha256": "18639b4c29ad719ff61caad3df213810af1da9ceb71a9e84168c2298be266dd1"
+        }
+      ]
+    },
+    "swift2": {
+      "same_output": true,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 16927.5,
+          "decode_ms": 95.3,
+          "reused": 0,
+          "output_sha256": "b38f599c45e0439280e382c710a453ac9556691d76e7007f052b70392fc85759"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 412.2,
+          "decode_ms": 86.3,
+          "reused": 0,
+          "output_sha256": "42be84402f843c1439d2b60caabf6bcfff5d6ad1aa024d2dcd586f1ca449db04"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 816.3,
+          "decode_ms": 88.0,
+          "reused": 65536,
+          "output_sha256": "b38f599c45e0439280e382c710a453ac9556691d76e7007f052b70392fc85759"
+        }
+      ]
+    },
+    "swift3": {
+      "same_output": false,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 17243.7,
+          "decode_ms": 94.6,
+          "reused": 0,
+          "output_sha256": "94af7c21fd2c57abbbf98ab8b3e091059c8c069c21b74496412d6549db4243e3"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 420.5,
+          "decode_ms": 87.7,
+          "reused": 0,
+          "output_sha256": "42be84402f843c1439d2b60caabf6bcfff5d6ad1aa024d2dcd586f1ca449db04"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 833.9,
+          "decode_ms": 88.2,
+          "reused": 65536,
+          "output_sha256": "adcda6094255e145dcc3ce846a2d407aadbb07db2712187f3fb1727c9ce19be3"
+        }
+      ]
+    },
+    "gsq1": {
+      "same_output": true,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 15350.9,
+          "decode_ms": 67.7,
+          "reused": 0,
+          "output_sha256": "752b157e0271dd54b5274dea65b239da3224a2cd0a3c5845dfafc808affee4e4"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 286.9,
+          "decode_ms": 57.7,
+          "reused": 0,
+          "output_sha256": "18108cfd8a0a91c2286e96664b62fb8c3acce284824d430c125fbde947c62f1f"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 709.4,
+          "decode_ms": 60.9,
+          "reused": 65536,
+          "output_sha256": "752b157e0271dd54b5274dea65b239da3224a2cd0a3c5845dfafc808affee4e4"
+        }
+      ]
+    },
+    "gsq2": {
+      "same_output": true,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 15399.8,
+          "decode_ms": 67.6,
+          "reused": 0,
+          "output_sha256": "18075d3b0979b8d9a94b42f3b5668cf466c125e1e97f8d569fde34a92d45b687"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 269.3,
+          "decode_ms": 56.9,
+          "reused": 0,
+          "output_sha256": "18108cfd8a0a91c2286e96664b62fb8c3acce284824d430c125fbde947c62f1f"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 710.7,
+          "decode_ms": 60.5,
+          "reused": 65536,
+          "output_sha256": "18075d3b0979b8d9a94b42f3b5668cf466c125e1e97f8d569fde34a92d45b687"
+        }
+      ]
+    },
+    "gsq3": {
+      "same_output": true,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 15361.4,
+          "decode_ms": 67.4,
+          "reused": 0,
+          "output_sha256": "2525c2d8444cf528f2d7d7c7fb45ce176f2e4dd8aed777bde2dd67c8d1a291a3"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 265.4,
+          "decode_ms": 56.7,
+          "reused": 0,
+          "output_sha256": "18108cfd8a0a91c2286e96664b62fb8c3acce284824d430c125fbde947c62f1f"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 715.2,
+          "decode_ms": 60.9,
+          "reused": 65536,
+          "output_sha256": "2525c2d8444cf528f2d7d7c7fb45ce176f2e4dd8aed777bde2dd67c8d1a291a3"
+        }
+      ]
+    },
+    "swift-long": {
+      "same_output": false,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 16976.8,
+          "decode_ms": 94.1,
+          "reused": 0,
+          "output_sha256": "94af7c21fd2c57abbbf98ab8b3e091059c8c069c21b74496412d6549db4243e3"
+        },
+        {
+          "prompt": 66000,
+          "generated": 8,
+          "read_ms": 15523.2,
+          "decode_ms": 48.1,
+          "reused": 0,
+          "output_sha256": "39976553a252bea8d352df9723b876ad2bf8c79525d031e9ec059a554d508ebd"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 803.5,
+          "decode_ms": 90.8,
+          "reused": 65536,
+          "output_sha256": "adcda6094255e145dcc3ce846a2d407aadbb07db2712187f3fb1727c9ce19be3"
+        }
+      ]
+    },
+    "swift-off": {
+      "same_output": false,
+      "requests": [
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 17075.5,
+          "decode_ms": 95.0,
+          "reused": 0,
+          "output_sha256": "94af7c21fd2c57abbbf98ab8b3e091059c8c069c21b74496412d6549db4243e3"
+        },
+        {
+          "prompt": 105,
+          "generated": 8,
+          "read_ms": 248.3,
+          "decode_ms": 85.6,
+          "reused": 0,
+          "output_sha256": "42be84402f843c1439d2b60caabf6bcfff5d6ad1aa024d2dcd586f1ca449db04"
+        },
+        {
+          "prompt": 67584,
+          "generated": 8,
+          "read_ms": 16360.9,
+          "decode_ms": 89.8,
+          "reused": 0,
+          "output_sha256": "adcda6094255e145dcc3ce846a2d407aadbb07db2712187f3fb1727c9ce19be3"
+        }
+      ]
+    }
+  },
+  "ab_method": "Sw=Swift IQ3_S, GS=GSQ IQ3_XXS. Separate processes, --prefill 6144, slots=0, warm [510,412,900,211]*256 + 64, then 19456 + 64. No warmup/load in server times. No DFlash2.",
+  "ab": {
+    "Sw": {
+      "rounds": [
+        {
+          "seed": 518,
+          "order": "AB",
+          "exact": true,
+          "A": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4718.9,
+            "decode_ms": 293.3,
+            "reused": 0,
+            "output_sha256": "8a52abfc4cfff7d997b9a8f2040e1c318d203955ac08795aa31e853150ac7092"
+          },
+          "B": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4768.6,
+            "decode_ms": 296.8,
+            "reused": 0,
+            "output_sha256": "8a52abfc4cfff7d997b9a8f2040e1c318d203955ac08795aa31e853150ac7092"
+          }
+        },
+        {
+          "seed": 519,
+          "order": "BA",
+          "exact": true,
+          "A": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4750.8,
+            "decode_ms": 364.1,
+            "reused": 0,
+            "output_sha256": "96caee9943b5b633882203db51ddbc6829fe527fbd0a0fd6728cd6430b2e7634"
+          },
+          "B": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4839.7,
+            "decode_ms": 367.4,
+            "reused": 0,
+            "output_sha256": "96caee9943b5b633882203db51ddbc6829fe527fbd0a0fd6728cd6430b2e7634"
+          }
+        },
+        {
+          "seed": 520,
+          "order": "AB",
+          "exact": false,
+          "A": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4907.0,
+            "decode_ms": 324.2,
+            "reused": 0,
+            "output_sha256": "02cf497056c2c0360075e8337da23d25f4d2c74bfb7f764f0d2251a22b6ea605"
+          },
+          "B": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4874.3,
+            "decode_ms": 371.5,
+            "reused": 0,
+            "output_sha256": "b477116b072fa88ae41c2a4f4e856bfb16134d17be9119468b4afd42ca3b521a"
+          },
+          "first_divergence_0_based": 3
+        }
+      ],
+      "means": {
+        "A": {
+          "pp_tps": 4061.08,
+          "service_ms": 5119.43
+        },
+        "B": {
+          "pp_tps": 4030.55,
+          "service_ms": 5172.77
+        }
+      }
+    },
+    "GS": {
+      "rounds": [
+        {
+          "seed": 518,
+          "order": "AB",
+          "exact": true,
+          "A": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4279.6,
+            "decode_ms": 225.1,
+            "reused": 0,
+            "output_sha256": "1ba384941201c9413358f1c566ead708540ac7c6dbeddcccff598bf4a2e36f77"
+          },
+          "B": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4257.0,
+            "decode_ms": 225.5,
+            "reused": 0,
+            "output_sha256": "1ba384941201c9413358f1c566ead708540ac7c6dbeddcccff598bf4a2e36f77"
+          }
+        },
+        {
+          "seed": 519,
+          "order": "BA",
+          "exact": true,
+          "A": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4362.7,
+            "decode_ms": 220.1,
+            "reused": 0,
+            "output_sha256": "8128b44bb5a9084ecc75c9d9a6cdfba237c1a5aa01df6b2ca7ca76a33c383c05"
+          },
+          "B": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4377.4,
+            "decode_ms": 219.2,
+            "reused": 0,
+            "output_sha256": "8128b44bb5a9084ecc75c9d9a6cdfba237c1a5aa01df6b2ca7ca76a33c383c05"
+          }
+        },
+        {
+          "seed": 520,
+          "order": "AB",
+          "exact": true,
+          "A": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4330.6,
+            "decode_ms": 213.4,
+            "reused": 0,
+            "output_sha256": "0c9c1124e8a6c66045e8ebfb17df7c6701d764ded4932b5ce8b0636e32368d1b"
+          },
+          "B": {
+            "prompt": 19456,
+            "generated": 64,
+            "read_ms": 4368.5,
+            "decode_ms": 214.2,
+            "reused": 0,
+            "output_sha256": "0c9c1124e8a6c66045e8ebfb17df7c6701d764ded4932b5ce8b0636e32368d1b"
+          }
+        }
+      ],
+      "means": {
+        "A": {
+          "pp_tps": 4499.51,
+          "service_ms": 4543.83
+        },
+        "B": {
+          "pp_tps": 4489.57,
+          "service_ms": 4553.93
+        }
+      }
+    }
+  },
+  "micro_method": "Earlier IQ4/Q8-only rolled build vs original instances, MMQ_TAB compiled but gathered product. HIP event us/call x250 after 16 warmup calls; 16 experts. Keys: type-rows-rows_per_expert (cols 2048 for 1024 rows, else 512). AB BA AB, all 6 outputs each identical.",
+  "micro": {
+    "iq4_xs-1024-64.bin": {
+      "A": [
+        111.9428,
+        137.8176,
+        122.8552
+      ],
+      "B": [
+        140.6952,
+        132.1036,
+        138.5748
+      ],
+      "sha256": "53bab05e300e07b308e342e38e09fac5e2cd09ea0082dfa941430fd9f48f65a0"
+    },
+    "iq4_xs-1024-192.bin": {
+      "A": [
+        286.2008,
+        278.7907,
+        279.9153
+      ],
+      "B": [
+        270.635,
+        255.6685,
+        282.6716
+      ],
+      "sha256": "e4316aded146a623210726e8e4d88ca9e86c9dcb2ba3ade64ec2497b133f034e"
+    },
+    "iq4_xs-2048-64.bin": {
+      "A": [
+        52.0798,
+        59.7114,
+        55.7473
+      ],
+      "B": [
+        61.4329,
+        51.2129,
+        67.191
+      ],
+      "sha256": "d0dea57ee12010e56c36e26b5c5962aa2fdfb7d6a0da12f735a0f2e5128044dd"
+    },
+    "iq4_xs-2048-192.bin": {
+      "A": [
+        151.9239,
+        144.1089,
+        130.8057
+      ],
+      "B": [
+        150.6329,
+        143.428,
+        159.9438
+      ],
+      "sha256": "92e7c65e82430147ba51afb444764eb1b19e1e26abeaac84b7d1cb261a93afdc"
+    },
+    "iq4_nl-1024-64.bin": {
+      "A": [
+        134.474,
+        134.6098,
+        135.1237
+      ],
+      "B": [
+        112.5482,
+        138.4954,
+        126.5949
+      ],
+      "sha256": "c703ff366c686df7278f6c88993fc3b59b9b0caa87590bdae1afeb30038e3df6"
+    },
+    "iq4_nl-1024-192.bin": {
+      "A": [
+        273.1817,
+        268.5831,
+        270.4163
+      ],
+      "B": [
+        264.4778,
+        264.5174,
+        279.5097
+      ],
+      "sha256": "8908717cb007822af9aeced9f874845e11250031907679cebcc2cb57b68ab56d"
+    },
+    "iq4_nl-2048-64.bin": {
+      "A": [
+        68.8832,
+        59.158,
+        57.1198
+      ],
+      "B": [
+        60.6355,
+        60.7073,
+        69.2745
+      ],
+      "sha256": "390d732cdce44dbf163b7227ee1286e53347d345a2cb699fdb33ad29566de973"
+    },
+    "iq4_nl-2048-192.bin": {
+      "A": [
+        149.2212,
+        142.8569,
+        141.3744
+      ],
+      "B": [
+        157.1787,
+        157.5217,
+        149.1582
+      ],
+      "sha256": "403d8dda5053ccf2946fe8283f012b4ddbe4e9b8e27a0ff27f01c2eedd1eb03f"
+    },
+    "q8_0-1024-64.bin": {
+      "A": [
+        135.5296,
+        124.958,
+        134.4204
+      ],
+      "B": [
+        133.9651,
+        134.4984,
+        129.168
+      ],
+      "sha256": "be7cdb610ad12c59beb2c10d7e8f2ed2b38611eb83ee42d76d827f48be8f9566"
+    },
+    "q8_0-1024-192.bin": {
+      "A": [
+        264.4178,
+        276.8986,
+        275.9202
+      ],
+      "B": [
+        273.1965,
+        279.4966,
+        277.5311
+      ],
+      "sha256": "8a624eec9ad1d7f7f6fc8fa5e11f76d5fba889b77b81672faeb82b0ee1fa6469"
+    },
+    "q8_0-2048-64.bin": {
+      "A": [
+        74.253,
+        62.8702,
+        70.0697
+      ],
+      "B": [
+        76.8822,
+        72.9943,
+        63.7584
+      ],
+      "sha256": "ac7c817515b5c5d0bb10fc3f25fb72a16d802bf5a02cdd70efc62307f6a3745a"
+    },
+    "q8_0-2048-192.bin": {
+      "A": [
+        158.9427,
+        153.6336,
+        156.5924
+      ],
+      "B": [
+        156.3392,
+        157.5506,
+        148.813
+      ],
+      "sha256": "9e99829f6377ebbee568778dcaf9b70cfabc7808f8ff80ed5748dae24ae7a794"
+    }
+  }
+}
