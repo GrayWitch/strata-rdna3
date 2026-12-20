@@ -42,6 +42,10 @@
 #include "strata/core/request_switches.hpp"
 #include "strata/core/pin_budget.hpp"
 #include "strata/core/uma_cache.hpp"
+#if defined(STRATA_USE_HIP) && defined(_WIN32) && __has_include("strata/core/geometry_selected.hpp")
+#include "strata/core/residency_budget.hpp"
+#define STRATA_HIP_RESIDENCY_PROBE 1
+#endif
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/on_device.hpp"
 #include "strata/core/peer_experts.hpp"
@@ -6007,6 +6011,9 @@ int main(int argc, char** argv) {
                                  "follows)\n", st.dev, (double) fb / 1073741824.0);
         }
 
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+    int64_t normal_kv_floor = 0;  // nonzero only until the cache has been sized and touched
+#endif
     // ---- CUDA0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
     // stage that runs [lb, le) carves only those layers' GDN rows and QSA pools - before the carve every stage
     // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
@@ -6044,6 +6051,23 @@ int main(int argc, char** argv) {
             // 64K config's (its expert cache - all 10,240 experts on one card, the zero-doorbell graph -, prompt pool and
             // free VRAM); more is taken as it is reached.  (73,728 left one card 18 slots short: 10,222 of 10,240.)
             g_q4ctx_kv_floor = iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : std::min<int64_t>(o.max_context, 65536);
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            // Fixed VMM mappings cannot be reclaimed by a logical trim. Start with a smaller
+            // prefix, then grow it back *before* making the donor plan unless this buys full residency.
+            const char* fit = std::getenv("STRATA_AUTO_RESIDENCY");
+            if (fit && std::strcmp(fit, "1") == 0 && on && o.serve && native_pack && !multi_gpu &&
+                o.expert_cache < 0 && !o.expert_cache_per_layer && !iv && !std::getenv("STRATA_Q4_STREAM_AT") &&
+                !std::getenv("STRATA_KV_GROW_FLOOR") && !std::getenv("STRATA_Q4_KV_FIXED") &&
+                !profile.empty() && profile.size() == prof_rank.size() &&
+                std::find(prof_rank.begin(), prof_rank.end(), -1) == prof_rank.end()) {
+                const int64_t compact = strata::core::compact_kv_floor(
+                    g_q4ctx_kv_floor, strata::core::qsa_kv_resident_min(), o.max_context);
+                if (compact) {
+                    normal_kv_floor = g_q4ctx_kv_floor;
+                    g_q4ctx_kv_floor = compact;
+                }
+            }
+#endif
             strata::core::qsa_set_kv_elastic(on, g_q4ctx_kv_floor);
 #else
             strata::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
@@ -7209,6 +7233,27 @@ int main(int argc, char** argv) {
     strata::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
     const bool auto_cache = o.expert_cache < 0;
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+    auto restore_kv = [&](const char* reason) -> bool {
+        if (normal_kv_floor <= 0) return true;
+        if (!strata::core::qsa_kv_elastic_grow(
+                normal_kv_floor,
+                [] { return (strata::core::VmmChunk) 0; })) {
+            std::fprintf(stderr,
+                         "strata residency: normal KV restore failed (%s)\n",
+                         reason);
+            return false;
+        }
+        g_q4ctx_kv_floor = normal_kv_floor;
+        normal_kv_floor = 0;
+        strata::core::qsa_set_kv_elastic(true, g_q4ctx_kv_floor);
+        std::fprintf(stderr,
+                     "strata residency: normal KV restored (%s), cells=%lld\n",
+                     reason, (long long)g_q4ctx_kv_floor);
+        return true;
+    };
+    const int64_t all_slots = (int64_t) g.n_layers * g.n_expert;
+#endif
     bool reserve_adapted = false;   // #496: the auto sizing lowered the reserve so a small card's cache fits
     // --pipeline-windows: what it allocates on CUDA0 after the cache (see kPipeWindowMib)
     const int64_t pipe_first = o.pipeline_windows <= 0 ? (kPipeWindowMib << 20)
@@ -7305,6 +7350,25 @@ int main(int argc, char** argv) {
 #endif
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first;
         const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+        // Apply the same uniform-slot budget and actual per-layer strides as the sizing below.
+        // Do not spend any compact-KV savings on a partial cache.
+        if (normal_kv_floor) {
+            const auto& layout = strata::kernels::cpu::expert_layout();
+            // Uniform slots are a byte allowance, not the final expert count: smaller
+            // layers can fit every expert even when room / max_blob is below all_slots.
+            int64_t room = std::max<int64_t>(0, (int64_t) free_b - reserve);
+            room -= room % blob;
+            for (const auto& pr : profile) {
+                room -= strata::core::ExpertCache::slot_stride((int64_t) layout.blob_bytes(pr.first), slot_guard);
+                if (room < 0) break;
+            }
+            if (room < 0) {
+                if (!restore_kv("partial budget")) return 1;
+                free_b = strata::core::device_free_bytes();
+            }
+        }
+#endif
         int64_t slots = ((int64_t) free_b - reserve) / blob;
         if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
 #if defined(STRATA_GPU_METAL)
@@ -7506,6 +7570,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata generate: tensor parallel deal \"%s\": %zu + %zu pairs selected (budget %lld a half), the rest in rank order\n",
                      tpd.mode.c_str(), tpd.n0, tpd.n1, (long long) tpd.budget);
     }
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+    if (normal_kv_floor && o.expert_cache != all_slots && !restore_kv("partial layout")) return 1;
+#endif
     // #533: --vram-elastic: the cache in physical segments (the VRAM command resizes it between requests).  One GPU,
     // no helper caches, serve mode: anything else keeps the one cudaMalloc, said once.
     if (o.vram_elastic) {
@@ -7580,7 +7647,15 @@ int main(int argc, char** argv) {
         int fake_fails = std::getenv("STRATA_TEST_CACHE_FAIL") ? std::atoi(std::getenv("STRATA_TEST_CACHE_FAIL")) : 0;
         int failed = 0;
         int zero_reads = 0;
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+        const bool log_budget = normal_kv_floor > 0 && std::getenv("STRATA_RESIDENCY_TRACE") != nullptr;
+        int allocation_count = 0;
+        using BudgetClock = std::chrono::steady_clock;
+#endif
         for (int attempt = 0;; ++attempt) {
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            const auto t0 = log_budget ? BudgetClock::now() : BudgetClock::time_point{};
+#endif
             bool ok = false;
             if (fake_fails > 0) {
                 --fake_fails;
@@ -7590,6 +7665,13 @@ int main(int argc, char** argv) {
                     ? xcache.open(o.expert_cache, g.n_layers, g.n_expert, (int64_t) strata::kernels::cpu::expert_layout().max_blob, err)
                     : xcache.open_sized(sized_slots, g.n_layers, g.n_expert, err);
             }
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            const auto t1 = log_budget ? BudgetClock::now() : BudgetClock::time_point{};
+            if (log_budget)
+                std::fprintf(stderr, "strata cache trial: try=%d bytes=%lld open_ms=%.2f ok=%d\n",
+                             ++allocation_count, (long long) cache_bytes(),
+                             std::chrono::duration<double, std::milli>(t1 - t0).count(), (int) ok);
+#endif
             if (!ok) {
                 // Issue #60: on Windows a device allocation is also charged to the system commit (RAM + page file),
                 // so with a small page file the cache's one big cudaMalloc fails while the VRAM is free.  An auto
@@ -7601,6 +7683,12 @@ int main(int argc, char** argv) {
                 if (GlobalMemoryStatusEx(&ms))
                     std::snprintf(commit, sizeof commit, " (Windows has %.1f GiB of commit left: RAM + page file)",
                                   (double) ms.ullAvailPageFile / 1073741824.0);
+#endif
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+                if (normal_kv_floor) {
+                    xcache.close();
+                    if (!restore_kv("cache allocation failed")) return 1;
+                }
 #endif
                 if (auto_cache && failed < 8 && shrink_to(cache_bytes() / 4 * 3)) {
                     ++failed;
@@ -7617,11 +7705,63 @@ int main(int argc, char** argv) {
                 return 1;
             }
             if (!auto_cache || attempt - failed >= 6) break;
-            cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());
-            cudaDeviceSynchronize();
+            const auto touch = cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());
+            const auto synced = cudaDeviceSynchronize();
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            if (normal_kv_floor && (touch != cudaSuccess || synced != cudaSuccess)) {
+                std::fprintf(stderr, "strata residency: expert cache write-back check failed\n");
+                return 1;
+            }
+#endif
+            (void) touch;
+            (void) synced;
             size_t free_b = 0, total_b = 0;
             free_b = strata::core::device_free_bytes(); (void) total_b;
             const int64_t want = ((int64_t) o.vram_reserve_mib << 20) + pipe_first;
+#if defined(STRATA_HIP_RESIDENCY_PROBE)
+            if (log_budget)
+                std::fprintf(stderr, "strata cache trial: try=%d touch_sync_ms=%.2f free_mib=%lld\n",
+                             allocation_count, std::chrono::duration<double, std::milli>(BudgetClock::now() - t1).count(),
+                             (long long) (free_b >> 20));
+            if (normal_kv_floor) {
+                const int64_t chunks = strata::core::qsa_kv_elastic_need(normal_kv_floor);
+                const uint64_t gran = strata::core::vmm_granularity();
+                const int64_t delta = chunks > 0 && gran && (uint64_t) chunks <= INT64_MAX / gran
+                    ? (int64_t) (chunks * gran) : 0;
+                if (strata::core::keep_compact_kv(xcache.slots(), all_slots, (int64_t) free_b, want, delta, 64ll << 20)) {
+                    std::fprintf(stderr, "strata residency: compact KV cells=%lld; slots=%lld free=%lld reserve=%lld grow=%lld MiB\n",
+                                 (long long) g_q4ctx_kv_floor, (long long) all_slots, (long long) (free_b >> 20),
+                                 (long long) (want >> 20), (long long) (delta >> 20));
+                    normal_kv_floor = 0;
+                } else if (delta <= 0) {
+                    // No reliable growth estimate: keep the ordinary sizing retry intact.
+                    xcache.close();
+                    if (!restore_kv("unknown growth")) return 1;
+                    --attempt;
+                    continue;
+                } else if ((int64_t) free_b < want) {
+                    if (free_b < ((size_t) 16 << 20)) ++zero_reads;
+                    const auto keep = strata::core::retry_cache_bytes(xcache.bytes(), (int64_t) free_b,
+                                                                      want, delta, zero_reads);
+                    xcache.close();
+                    // Growth can fail mid-pool; never proceed with partially restored state.
+                    if (!restore_kv("insufficient headroom")) return 1;
+                    if (!shrink_to(keep)) break;
+                    --attempt;   // still check the resized allocation after touching it
+                    continue;
+                } else {
+                    // pool_grow initializes every new physical chunk and synchronizes. Touch the
+                    // cache again before measuring WDDM headroom with both allocations resident.
+                    if (!restore_kv("normal fits")) return 1;
+                    if (cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes()) != cudaSuccess ||
+                        cudaDeviceSynchronize() != cudaSuccess) {
+                        std::fprintf(stderr, "strata residency: post-growth cache check failed\n");
+                        return 1;
+                    }
+                    free_b = strata::core::device_free_bytes();
+                }
+            }
+#endif
             if ((int64_t) free_b >= want - (64ll << 20)) break;
             // short by (want - free); a figure of 0 only says "at least": the first two such reads give back 1 GiB
             // each (under WDDM the free figure read before the allocation runs ~0.7 GiB high), later ones a quarter
@@ -12466,6 +12606,13 @@ int main(int argc, char** argv) {
         // included), the eviction that frees one - one line per checkpoint; with the prompt's read parts summed per
         // request for a batch admission's line (below, at BADM)
         const bool ckpt_trace = std::getenv("STRATA_TRACE") != nullptr;
+#if defined(STRATA_USE_HIP) && defined(_WIN32)
+        const char* keep_tail = std::getenv("STRATA_KEEP_RECENT_TAIL");
+        const bool retain_tail = keep_tail && std::strcmp(keep_tail, "1") == 0 && o.prompt_cache_tail &&
+            !multi_gpu && !o.prompt_cache_spread && o.prompt_cache >= 3;
+#else
+        constexpr bool retain_tail = false;
+#endif
         struct ReqTimes {
             int ckpts = 0;
             double sync_ms = 0.0, save_ms = 0.0, evict_ms = 0.0, read_ms = 0.0, windows_ms = 0.0;
@@ -12630,8 +12777,12 @@ int main(int argc, char** argv) {
                 const size_t victim = o.prompt_cache_spread
                     ? strata::program::conv_cache::spread_victim(lens.data(), stamps.data(), stamps.size(),
                                                                  o.prompt_cache, tail_flags.get(), pin_flags.get())
+                    : retain_tail
+                    ? strata::program::conv_cache::recent_tail_victim(stamps.data(), stamps.size(), o.prompt_cache,
+                                                                     tail_flags.get(), pin_flags.get())
                     : strata::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache,
                                                                    tail_flags.get(), pin_flags.get());
+                strata::program::conv_cache::forget_evicted_tail(tail_ckpt_len, is_tail[victim] != 0);
                 ckpt_pool.give(std::move(checks[victim]));   // (STRATA_CKPT_POOL; else nothing)
                 checks.erase(checks.begin() + (std::ptrdiff_t) victim);
             }
@@ -16602,6 +16753,22 @@ int main(int argc, char** argv) {
                     if (kvs_pin.t.joinable()) kvs_pin.t.join();
                     kv_quiesce();
                     (void) cudaDeviceSynchronize();
+                    // [claude 12-18] #35/#36: resident again, the switch below ends the streamed K/V (st.host cleared, the
+                    // pools trimmed to this short prompt), and the park further down used to save the outgoing conversation's
+                    // 65K+ cells from those trimmed pools: a host read of unmapped memory (SIGSEGV in conversation_kv_save).
+                    // Park it now, while its K/V is whole; the live session is not whole after the switch, so it is dropped as
+                    // the tensor-parallel switch drops it (a later request for it restores the parked copy).
+                    if (streamed && live_ok && !live.empty()) {
+                        if (!park_current(0)) {
+                            std::printf("ERR %s\n", err.c_str());
+                            return 1;
+                        }
+                        live_ok = false;
+                        checks.clear();
+                        tail_ckpt_len = -1;
+                        std::fprintf(stderr, "strata serve: K/V resident again: outgoing session (%zu tokens) "
+                                             "invalidated before the switch (#35)\n", live.size());
+                    }
                     std::string se;
                     bool ok = true;
                     const int64_t ps = strata::kernels::qsa_real_shapes().page_size;
