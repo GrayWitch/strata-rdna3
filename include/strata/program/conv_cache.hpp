@@ -77,6 +77,20 @@ inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap, con
     return v;
 }
 
+/// A new turn checkpoint can immediately evict the near-tail checkpoint just saved.
+/// Let that adjacent tail compete by LRU only when an older unpinned leaf can leave.
+/// No extra slot, no persistent pin, no change to the checks used to resume a prefix.
+inline size_t recent_tail_victim(const uint64_t* stamps, size_t n, int64_t cap, const bool* tail, const bool* pinned) {
+    if (cap >= 3 && n >= 4 && tail != nullptr && tail[n - 2] && stamps[n - 1] > stamps[n - 2]) {
+        for (size_t i = 1; i < n - 2; ++i) {
+            if ((!pinned || !pinned[i]) && stamps[i] < stamps[n - 2]) {
+                return eviction_victim(stamps, n, cap, nullptr, pinned);
+            }
+        }
+    }
+    return eviction_victim(stamps, n, cap, tail, pinned);
+}
+
 /// --prompt-cache-spread: the item whose removal leaves the smallest gap for its distance from the newest, so the kept
 /// points thin out geometrically towards the root and an edit d tokens before the end reads about d again.  `lens`:
 /// the chain's token counts.  Never the root, the newest or a pinned item; the tail rule first, as above.

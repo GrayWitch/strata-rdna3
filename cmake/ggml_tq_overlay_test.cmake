@@ -1,6 +1,7 @@
 # cmake -DLLAMA=<llama.cpp dir> -DOUT=<scratch dir> -P cmake/ggml_tq_overlay_test.cmake
 # The trellis MMQ overlay on a pinned llama.cpp: it generates, every copied header is the pinned one except the patched
 # ones, and the patched ones only gain lines (TQ routing, three externs, config copies of IQ2_XS's).
+cmake_policy(SET CMP0057 NEW)
 get_filename_component(CMAKE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 include(${CMAKE_CURRENT_LIST_DIR}/strata_ggml_tq_overlay.cmake)
 file(REMOVE_RECURSE "${OUT}")
@@ -67,5 +68,32 @@ else()
 endif()
 if(_ok LESS 0)
   message(FATAL_ERROR "the generated DP4A callback does not match this ggml-cuda's signatures")
+endif()
+# The optional second pass may change only the targeted dot loop. The old
+# identity check above still covers the default (without this pass).
+if(EXISTS "${CU}/mmq-vec-dot.cuh")
+  strata_mmq_rolled_dot("${CU}" "${OUT}" _rolled)
+  if(_rolled)
+    file(READ "${OUT}/mmq-vec-dot.cuh" _actual)
+    file(READ "${CU}/mmq-vec-dot.cuh" _original)
+    set(_pragma "#ifdef STRATA_MMQ_ROLLED_INSTANCE\n#pragma unroll 1\n#endif\n")
+    string(REPLACE "${_pragma}" "" _restored "${_actual}")
+    if(_actual STREQUAL _original OR NOT _restored STREQUAL _original)
+      message(FATAL_ERROR "rolled dot must add just the guarded unroll pragma")
+    endif()
+    foreach(_ty iq3_xxs iq3_s iq4_xs iq4_nl q8_0)
+      file(READ "${OUT}/template-instances/mmq-instance-${_ty}.cu" _instance)
+      string(TOUPPER "${_ty}" _TY)
+      if(NOT _instance MATCHES "^#define STRATA_MMQ_ROLLED_INSTANCE 1" OR
+         NOT _instance MATCHES "DECL_MMQ_CASE[(]GGML_TYPE_${_TY}[)]")
+        message(FATAL_ERROR "incorrect rolled MMQ instance: ${_ty}")
+      endif()
+    endforeach()
+    # A missing input must not enable the substitution.
+    strata_mmq_rolled_dot("${OUT}/template-instances" "${OUT}" _empty)
+    if(_empty)
+      message(FATAL_ERROR "missing dot header should disable rolling")
+    endif()
+  endif()
 endif()
 message(STATUS "ggml_tq_overlay_test: ok")

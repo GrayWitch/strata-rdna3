@@ -6,7 +6,7 @@
 #include "common.cuh"
 #include "mmq.cuh"
 #include "quantize.cuh"
-#if defined(STRATA_MMQ_TAB) && !defined(__HIPCC__)
+#if defined(STRATA_MMQ_TAB)
 #include "moe_mmq_tab.hpp"   // declarations only: the tab kernels live in the per-type mmq-tab-*.cu TUs
 #endif
 
@@ -308,7 +308,7 @@ __global__ void set_bounds_kernel(int32_t* d, int32_t rows) {
 
 unsigned blocks(int64_t n) { return (unsigned) ((n + 255) / 256); }
 
-#if defined(STRATA_MMQ_TAB) && !defined(__HIPCC__)
+#if defined(STRATA_MMQ_TAB)
 // STRATA_MMQ_DIRECT: a group's guards (y < g.n, byte stores) and its two zero tails (y == g.n: gate/up, y == g.n + 1:
 // down; uint4 stores when `tail16`, which the host checked: both pointers and the size 16-byte aligned).  Only in a
 // STRATA_MMQ_TAB build: the engine loads every kernel at start (EAGER), so a build without it keeps today's image.
@@ -578,7 +578,7 @@ void Context::run(const Product& p, void* stream) {
             std::fprintf(stderr, "prefill mmq: a pointer table holds at most %d experts (got %d)\n", kGatherGroupMax, p.n);
             std::exit(1);
         }
-#if defined(STRATA_MMQ_TAB) && !defined(__HIPCC__)
+#if defined(STRATA_MMQ_TAB)
         mmq_x_tab tab{};
         for (int z = 0; z < p.n; ++z) tab.p[z] = (const char*) p.tab->p[z];
         if (!run_tab(&ctx, &a, &tab, s)) {
@@ -640,7 +640,7 @@ void Context::run(const Product& p, void* stream) {
 
 // ---- STRATA_MMQ_DIRECT ----
 bool tab_built() {
-#if defined(STRATA_MMQ_TAB) && !defined(__HIPCC__)
+#if defined(STRATA_MMQ_TAB)
     return true;
 #else
     return false;
@@ -648,7 +648,30 @@ bool tab_built() {
 }
 
 bool tab_fits(int t, int64_t w_rows) {
-    return tab_built() && w_rows % 128 == 0 && tab_has_type(t) && fits(t, w_rows);
+    if (!tab_built() || w_rows % 128 != 0 || !tab_has_type(t)) return false;
+#if defined(__HIPCC__)
+    // HIP direct reads have only been validated for the gfx1100 q4_lite IQ expert shapes.
+    if (w_rows != 1024 && w_rows != 2048) return false;
+    switch ((ggml_type) t) {
+        case GGML_TYPE_IQ3_S:
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S: break;
+        default: return false;
+    }
+    // Device discovery is confined to the path decision. direct_mode() is queried by
+    // direct_slot_guard() during sizing and must stay runtime-initialization free.
+    int count = 0;
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceCount(&count) != cudaSuccess || count != 1 ||
+        cudaGetDeviceProperties(&prop, 0) != cudaSuccess || std::strncmp(prop.gcnArchName, "gfx1100", 7) != 0 ||
+        (prop.gcnArchName[7] != '\0' && prop.gcnArchName[7] != ':')) return false;
+    // The HIP direct path is allowed only where the MMQ tile has no tail over-read, so
+    // resident cache slots need no guard reservation (including Swift's 9726-slot layout).
+    if (overread_bytes(t, w_rows == 1024 ? 2048 : 512) != 0) return false;
+#endif
+    return fits(t, w_rows);
 }
 
 size_t overread_bytes(int t, int64_t cols) {
@@ -711,7 +734,7 @@ int direct_mode() {
         if (m != 1 && m != 2) return 0;
         if (!tab_built()) {
             std::fprintf(stderr, "strata: STRATA_MMQ_DIRECT=%d is ignored: this build has no pointer-table MMQ "
-                                 "(CUDA with STRATA_MMQ_TAB only)\n", m);
+                                 "(STRATA_MMQ_TAB)\n", m);
             return 0;
         }
         return m;
@@ -719,10 +742,17 @@ int direct_mode() {
     return mode;
 }
 
-size_t direct_slot_guard() { return direct_mode() != 0 ? kSlotGuard : 0; }
+size_t direct_slot_guard() {
+#if defined(__HIPCC__)
+    // HIP's admitted q4_lite shapes have zero MMQ over-read; preserve every expert-cache slot.
+    return 0;
+#else
+    return direct_mode() != 0 ? kSlotGuard : 0;
+#endif
+}
 
 void prep_group(const GuardTab& g, size_t guard_bytes, void* tail_gu, void* tail_d, size_t tail_bytes, void* stream) {
-#if !defined(STRATA_MMQ_TAB) || defined(__HIPCC__)
+#if !defined(STRATA_MMQ_TAB)
     // never reached: only a direct group calls it, and direct_mode() is 0 without the pointer-table MMQ
     (void) g; (void) guard_bytes; (void) tail_gu; (void) tail_d; (void) tail_bytes; (void) stream;
     std::fprintf(stderr, "prefill mmq: this build has no pointer-table MMQ (STRATA_MMQ_TAB)\n");

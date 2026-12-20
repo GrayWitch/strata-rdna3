@@ -2885,14 +2885,22 @@ __device__ __forceinline__ float ebound(const float* qn4, float knb) {
 __device__ __forceinline__ float okey_inv(uint32_t k) { return __uint_as_float((k & 0x80000000u) ? (k & 0x7fffffffu) : ~k); }
 
 // 1. s~: CTA = QT x 16 queries (fp16, fragment order [a][kk][h][q16][16] in LDS) x NW * ITER * 16 blocks; D[query][block]
+template <int QT_ = QT, bool SW = false>
 __global__ void __launch_bounds__(NW * 32) approx_kernel(const float* __restrict__ pooled, const float* __restrict__ q_idx,
                                                          const int32_t* __restrict__ steps, int64_t nq, int64_t max_blocks,
                                                          int64_t reach, float* __restrict__ out, float* __restrict__ kn,
                                                          float* __restrict__ qn) {
 #if STRATA_SEL_GFX11
+    constexpr int QT = QT_;
+    static_assert(QT * 8 * IDX_HEADS * 16 * 16 * (int) sizeof(_Float16) <= 65536,
+                  "qsa prefilter query staging exceeds the gfx11 64 KiB LDS limit");
+    static_assert(QT * 16 * IDX_HEADS <= NW * 32,
+                  "qsa prefilter qn calculation needs one thread per query head");
+    const unsigned BX = SW ? blockIdx.y : blockIdx.x, BY = SW ? blockIdx.x : blockIdx.y;
+    const unsigned GY = SW ? gridDim.x : gridDim.y;
     __shared__ __align__(16) _Float16 sq[QT * 8 * IDX_HEADS * 16 * 16];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5, l16 = lane & 15, g = lane >> 4;
-    const int64_t q0 = (int64_t) blockIdx.y * QT * 16;
+    const int64_t q0 = (int64_t) BY * QT * 16;
     for (int i = t; i < QT * 16 * IDX_HEADS * IDX_DIM / 4; i += NW * 32) {
         const int qr = i / (IDX_HEADS * IDX_DIM / 4), h = (i / (IDX_DIM / 4)) % IDX_HEADS, c = i % (IDX_DIM / 4);
         float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
@@ -2900,7 +2908,7 @@ __global__ void __launch_bounds__(NW * 32) approx_kernel(const float* __restrict
         const int a = qr / 16, r = qr % 16, kk = c / 4, e = (c % 4) * 4;
         *reinterpret_cast<uint2*>(&sq[((((a * 8 + kk) * IDX_HEADS + h) * 16 + r) * 16) + e]) = make_uint2(pk_h2(v.x, v.y), pk_h2(v.z, v.w));
     }
-    if (blockIdx.x == 0 && t < QT * 16 * IDX_HEADS && q0 + t / IDX_HEADS < nq) {
+    if (BX == 0 && t < QT * 16 * IDX_HEADS && q0 + t / IDX_HEADS < nq) {
         const float* qp = q_idx + (q0 + t / IDX_HEADS) * IDX_HEADS * IDX_DIM + (t % IDX_HEADS) * IDX_DIM;
         float ss = 0.f;
         for (int i = 0; i < IDX_DIM; ++i) ss = fmaf(qp[i], qp[i], ss);
@@ -2918,7 +2926,7 @@ __global__ void __launch_bounds__(NW * 32) approx_kernel(const float* __restrict
         }
     __syncthreads();
     for (int it = 0; it < ITER; ++it) {
-        const int64_t b0 = (((int64_t) blockIdx.x * ITER + it) * NW + warp) * 16;
+        const int64_t b0 = (((int64_t) BX * ITER + it) * NW + warp) * 16;
         if (b0 >= reach || b0 >= hi_nbid) break;
         const int64_t row = b0 + l16;
         const bool rv = row < hi_nbid && row < max_blocks;
@@ -2949,7 +2957,7 @@ __global__ void __launch_bounds__(NW * 32) approx_kernel(const float* __restrict
                     acc[a][h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(Q, A, acc[a][h]);
                 }
         }
-        if (blockIdx.y == gridDim.y - 1 && g == 0 && rv) kn[row] = sqrtf(ss);   // the last query tile reaches every block
+        if (BY == GY - 1 && g == 0 && rv) kn[row] = sqrtf(ss);   // the last query tile reaches every block
         if (rv) {
 #pragma unroll
             for (int a = 0; a < QT; ++a)
@@ -3299,6 +3307,23 @@ bool qsa_block_select_prefilter(const float* pooled, const float* dead, const fl
         std::fprintf(stderr, "strata select: prompt scorer = exact pre-filter (fp16 1-product WMMA + production rescoring of the "
                              "candidates, the same ids; STRATA_QSA_PREFILTER=0 turns it off) from %lld blocks\n", min_blocks);
     const cudaStream_t st = (cudaStream_t) stream;
+    static const bool pf_swap = [] { const char* v = std::getenv("STRATA_PFSEL_SWAP"); return v && v[0] == '1' && v[1] == '\0'; }();
+    static const int pf_qt = [] {
+        const char* v = std::getenv("STRATA_PFSEL_QT");
+        if (!v || v[0] == '\0') return qsapf::QT;
+        if (v[1] != '\0') return qsapf::QT;
+        if (v[0] == '1') return 1;
+        if (v[0] == '2') return 2;
+        if (v[0] == '4') return 4;
+        return qsapf::QT;
+    }();
+    static const bool pf_qt_requested = [] {
+        const char* v = std::getenv("STRATA_PFSEL_QT");
+        return v && v[0] != '\0' && v[1] == '\0' && (v[0] == '1' || v[0] == '2' || v[0] == '4');
+    }();
+    static std::atomic<bool> pfsel_said{false};
+    if ((pf_swap || pf_qt_requested) && !pfsel_said.exchange(true))
+        std::fprintf(stderr, "qsa pfselect: approx SW=%d QT=%d (default SW=0 QT=2)\n", pf_swap ? 1 : 0, pf_qt);
     for (int64_t q0 = 0; q0 < nq; q0 += qsapf::SUB) {
         const int64_t n = std::min<int64_t>(qsapf::SUB, nq - q0);
         const int32_t* stp = steps + q0 * kStepCount;
@@ -3311,8 +3336,27 @@ bool qsa_block_select_prefilter(const float* pooled, const float* dead, const fl
         // contract only as a bound: use the call's active count
         const int64_t reach = active_blocks;
         const int64_t words = (reach + 31) / 32;
-        qsapf::approx_kernel<<<dim3((unsigned) ((reach + per - 1) / per), (unsigned) ((n + qsapf::QT * 16 - 1) / (qsapf::QT * 16))),
-                               qsapf::NW * 32, 0, st>>>(pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+        const unsigned key_tiles = (unsigned) ((reach + per - 1) / per);
+        const unsigned query_tiles = (unsigned) ((n + pf_qt * 16 - 1) / (pf_qt * 16));
+        if (pf_swap) {
+            const dim3 grid(query_tiles, key_tiles);
+            if (pf_qt == 1)
+                qsapf::approx_kernel<1, true><<<grid, qsapf::NW * 32, 0, st>>>(pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+            else if (pf_qt == 4)
+                qsapf::approx_kernel<4, true><<<grid, qsapf::NW * 32, 0, st>>>(pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+            else
+                qsapf::approx_kernel<2, true><<<grid, qsapf::NW * 32, 0, st>>>(pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+        } else if (pf_qt == 1) {
+            qsapf::approx_kernel<1, false><<<dim3(key_tiles, query_tiles), qsapf::NW * 32, 0, st>>>(
+                pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+        } else if (pf_qt == 4) {
+            qsapf::approx_kernel<4, false><<<dim3(key_tiles, query_tiles), qsapf::NW * 32, 0, st>>>(
+                pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+        } else {
+            // The unconfigured/default case retains the original specialization and launch geometry.
+            qsapf::approx_kernel<<<dim3(key_tiles, (unsigned) ((n + qsapf::QT * 16 - 1) / (qsapf::QT * 16))),
+                                   qsapf::NW * 32, 0, st>>>(pooled, q, stp, n, max_blocks, reach, scr, x.kn, x.qn);
+        }
         block_scores_tail_kernel<<<(unsigned) n, 32, 0, st>>>(dead, q, stp, max_blocks, scr);
         qsapf::thr_kernel<<<(unsigned) n, qsapf::TT, 0, st>>>(scr, x.kn, x.qn, stp, max_blocks, x.L);
         qsapf::mark_kernel<<<dim3((unsigned) ((reach + qsapf::CB - 1) / qsapf::CB), (unsigned) ng), qsapf::CB, 0, st>>>(

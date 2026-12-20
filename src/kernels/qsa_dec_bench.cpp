@@ -6,8 +6,11 @@
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -22,6 +25,10 @@ int main(int argc, char** argv) {
     const int64_t nq = argc > 2 ? std::atoll(argv[2]) : 3;
     const int reps = argc > 3 ? std::atoi(argv[3]) : 50;
     const int64_t capacity = argc > 4 ? std::atoll(argv[4]) : 262144;
+    if (ctx <= 0 || nq <= 0 || reps <= 0 || capacity <= 0 || ctx > capacity || nq > ctx) {
+        std::fprintf(stderr, "usage: qsa_dec_bench [ctx>0] [0<nq<=ctx] [reps>0] [capacity>=ctx]\n");
+        return 2;
+    }
     const k::QsaShapes s = k::qsa_real_shapes();
     const int64_t max_blocks = capacity / 4 + 2, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
     std::mt19937 rng(7);
@@ -54,6 +61,88 @@ int main(int argc, char** argv) {
     ck(cudaMalloc(&ids, (size_t) (nq * cap) * 4), "m");
     cudaStream_t st;
     ck(cudaStreamCreate(&st), "stream");
+    if (std::getenv("PFSEL")) {
+        // Compare the full-ref path with PFSEL. Only each row's actual selection width
+        // is meaningful; the remainder of the fixed-capacity ids buffer is uninitialized.
+        float* sc_pf;
+        int32_t* ids_pf;
+        ck(cudaMalloc(&sc_pf, (size_t) (nq * max_blocks) * sizeof(float)), "m");
+        ck(cudaMalloc(&ids_pf, (size_t) (nq * cap) * sizeof(int32_t)), "m");
+        auto ref = [&] {
+            const int64_t active = ctx / s.idx_block + 1;
+            if (!k::qsa_block_scores_tc(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, s, sc, st, active))
+                k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, s, sc, st, active);
+            k::qsa_block_topk(sc, d_steps, nq, max_blocks, cap, s, ids, st, active);
+        };
+        auto pf = [&] {
+            return k::qsa_block_select_prefilter(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, cap, s,
+                                                  sc_pf, ids_pf, st, ctx / s.idx_block + 1);
+        };
+        // Warm both paths before timing or collecting their results.
+        for (int w = 0; w < 3; ++w) ref();
+        if (!pf()) {
+            std::fprintf(stderr, "PFSEL prefilter unavailable for this device/build/context\n");
+            return 2;
+        }
+        for (int w = 0; w < 3; ++w) if (!pf()) return 2;
+        ck(cudaStreamSynchronize(st), "sync");
+        cudaEvent_t e0, e1;
+        ck(cudaEventCreate(&e0), "event"); ck(cudaEventCreate(&e1), "event");
+        auto time_ref = [&] {
+            float total = 0;
+            for (int r = 0; r < reps; ++r) {
+                cudaEventRecord(e0, st); ref(); cudaEventRecord(e1, st); ck(cudaEventSynchronize(e1), "sync");
+                float ms = 0; ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed"); total += ms;
+            }
+            return 1e3f * total / reps;
+        };
+        auto time_pf = [&] {
+            float total = 0;
+            for (int r = 0; r < reps; ++r) {
+                cudaEventRecord(e0, st); if (!pf()) return -1.0f; cudaEventRecord(e1, st);
+                ck(cudaEventSynchronize(e1), "sync");
+                float ms = 0; ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed"); total += ms;
+            }
+            return 1e3f * total / reps;
+        };
+        const float us_ref = time_ref(), us_pf = time_pf();
+        if (us_pf < 0) { std::fprintf(stderr, "PFSEL prefilter declined during timing\n"); return 2; }
+        std::vector<int32_t> h_ref((size_t) (nq * cap)), h_pf((size_t) (nq * cap));
+        std::vector<float> hs_ref((size_t) (nq * max_blocks)), hs_pf((size_t) (nq * max_blocks));
+        ck(cudaMemcpy(h_ref.data(), ids, h_ref.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "d");
+        ck(cudaMemcpy(h_pf.data(), ids_pf, h_pf.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "d");
+        ck(cudaMemcpy(hs_ref.data(), sc, hs_ref.size() * sizeof(float), cudaMemcpyDeviceToHost), "d");
+        ck(cudaMemcpy(hs_pf.data(), sc_pf, hs_pf.size() * sizeof(float), cudaMemcpyDeviceToHost), "d");
+        uint64_t hash_ref = UINT64_C(1469598103934665603), hash_pf = UINT64_C(1469598103934665603);
+        int64_t id_diff = 0, score_diff = 0, compared = 0, valid_count = 0;
+        for (int64_t row = 0; row < nq; ++row) {
+            const int64_t width = steps[(size_t) row * k::kStepCount + k::kStepWidth];
+            valid_count += width;
+            for (int64_t j = 0; j < width; ++j) {
+                const size_t off = (size_t) (row * cap + j);
+                const int32_t a = h_ref[off], b = h_pf[off];
+                id_diff += a != b;
+                hash_ref = (hash_ref ^ (uint32_t) a) * UINT64_C(1099511628211);
+                hash_pf = (hash_pf ^ (uint32_t) b) * UINT64_C(1099511628211);
+                if (a >= 0 && b >= 0 && a < steps[(size_t) row * k::kStepCount + k::kStepNKv] &&
+                    b < steps[(size_t) row * k::kStepCount + k::kStepNKv]) {
+                    const float sa = hs_ref[(size_t) (row * max_blocks + a / s.idx_block)];
+                    const float sb = hs_pf[(size_t) (row * max_blocks + b / s.idx_block)];
+                    uint32_t ba = 0, bb = 0; std::memcpy(&ba, &sa, sizeof ba); std::memcpy(&bb, &sb, sizeof bb);
+                    hash_ref = (hash_ref ^ ba) * UINT64_C(1099511628211);
+                    hash_pf = (hash_pf ^ bb) * UINT64_C(1099511628211);
+                    score_diff += !std::isfinite(sa) || !std::isfinite(sb) || ba != bb;
+                    ++compared;
+                } else ++score_diff;
+            }
+        }
+        std::printf("PFSEL ctx %lld q %lld: full-ref %.1f us, prefilter %.1f us; valid ids %s (%lld/%lld differ), selected scores %s (%lld/%lld bitwise differ or non-finite); fingerprints full-ref=%016llx prefilter=%016llx\n",
+                    (long long) ctx, (long long) nq, us_ref, us_pf, id_diff ? "DIFFER" : "IDENTICAL",
+                    (long long) id_diff, (long long) valid_count,
+                    score_diff ? "DIFFER" : "MATCH", (long long) score_diff, (long long) compared,
+                    (unsigned long long) hash_ref, (unsigned long long) hash_pf);
+        return id_diff == 0 && score_diff == 0 ? 0 : 1;
+    }
     auto scores = [&] { k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, s, sc, st); };
     auto topk = [&] { k::qsa_block_topk(sc, d_steps, nq, max_blocks, cap, s, ids, st); };
     for (int w = 0; w < 3; ++w) { scores(); topk(); }

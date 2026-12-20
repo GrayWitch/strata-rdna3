@@ -132,6 +132,49 @@ int main() {
         check(eviction_victim(s4.data(), s4.size(), 4, nullptr, all) == 2, "everything pinned: the oldest pin leaves, never the root");
         check(eviction_victim(s4.data(), s4.size(), 1, nullptr, all) == 0, "a one-slot budget keeps no pin: the oldest leaves");
     }
+    {
+        const uint64_t stamps[] = {1, 10, 20, 30, 40};
+        const bool tail[] = {false, false, false, true, false};
+        const bool pinned[] = {false, true, false, false, false};
+        const size_t r = strata::program::conv_cache::recent_tail_victim(stamps, 5, 4, tail, pinned);
+        check(r == 2, "pinned older candidate skipped");
+    }
+    {
+        const uint64_t stamps[] = {1, 10, 20, 30, 40};
+        const bool tail[] = {false, false, false, true, false};
+        const bool pinned[] = {false, false, false, false, false};
+        const size_t r = strata::program::conv_cache::recent_tail_victim(stamps, 5, 2, tail, pinned);
+        check(r == 3, "small cap falls back to tail");
+    }
+    {
+        const uint64_t stamps[] = {1, 30, 10, 20, 40};
+        const bool pinned[] = {false, false, false, false, false};
+        const size_t r = strata::program::conv_cache::recent_tail_victim(stamps, 5, 4, nullptr, pinned);
+        check(r == 2, "no tail falls back to LRU");
+    }
+    {
+        const uint64_t stamps[] = {1, 30, 40, 20, 50};
+        const bool tail[] = {false, false, false, true, false};
+        const bool pinned[] = {false, false, false, false, false};
+        const size_t r = strata::program::conv_cache::recent_tail_victim(stamps, 5, 4, tail, pinned);
+        check(r == 3, "old tail has no older victim and falls back");
+    }
+    {
+        const uint64_t stamps[] = {1, 10, 20, 30, 40};
+        const bool tail[] = {false, false, true, false, false};
+        const bool pinned[] = {false, false, false, false, false};
+        const size_t r = strata::program::conv_cache::recent_tail_victim(stamps, 5, 4, tail, pinned);
+        check(r == 2, "unflagged preceding tail uses existing policy");
+    }
+    {
+        const uint64_t st[] = {1, 2, 3, 4};
+        const bool tail[] = {false, false, true, false};
+        const bool pin[] = {false, true, false, false};
+        using strata::program::conv_cache::recent_tail_victim;
+        check(eviction_victim(st, 4, 3, tail) == 2, "existing policy still drops the adjacent tail");
+        check(recent_tail_victim(st, 4, 3, tail, nullptr) == 1, "a new turn keeps the adjacent tail");
+        check(recent_tail_victim(st, 4, 3, tail, pin) == 2, "no rescue at the expense of a pin");
+    }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
 }

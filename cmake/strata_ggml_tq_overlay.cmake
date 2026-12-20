@@ -154,3 +154,28 @@ function(strata_ggml_tq_overlay LLAMA OUT)
   endif()
   set(STRATA_TQ_OVERLAY_OK ON PARENT_SCOPE)
 endfunction()
+
+# Only the Q8-layout generated translation units opt in: table and trellis kernels
+# can include this header through the same overlay.
+function(strata_mmq_rolled_dot CU OUT RESULT)
+  set(${RESULT} OFF PARENT_SCOPE)
+  if(NOT EXISTS "${CU}/mmq-vec-dot.cuh")
+    return()
+  endif()
+  set(_tq_fail "")
+  _tq_read(_dot "${CU}/mmq-vec-dot.cuh")
+  _tq_edit(_dot BEFORE "    for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QI8_0) {\n        const int k0 = k00 + k01;\n\n        tile_A A[ntx];"
+    "#ifdef STRATA_MMQ_ROLLED_INSTANCE\n#pragma unroll 1\n#endif\n")
+  if(_tq_fail)
+    message(STATUS "MMQ rolled dot off: ${_tq_fail}")
+    return()
+  endif()
+  file(WRITE "${OUT}/mmq-vec-dot.cuh" "${_dot}")
+  foreach(_ty iq3_s iq3_xxs iq4_xs iq4_nl q8_0)
+    string(TOUPPER "${_ty}" _TY)
+    file(WRITE "${OUT}/template-instances/mmq-instance-${_ty}.cu"
+         "#define STRATA_MMQ_ROLLED_INSTANCE 1\n#include \"../mmq.cuh\"\nDECL_MMQ_CASE(GGML_TYPE_${_TY});\n")
+  endforeach()
+  message(STATUS "gfx1100 MMQ rolled dot enabled: iq3_s iq3_xxs iq4_xs iq4_nl q8_0")
+  set(${RESULT} ON PARENT_SCOPE)
+endfunction()
