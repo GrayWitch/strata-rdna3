@@ -12778,8 +12778,9 @@ int main(int argc, char** argv) {
                     ? strata::program::conv_cache::spread_victim(lens.data(), stamps.data(), stamps.size(),
                                                                  o.prompt_cache, tail_flags.get(), pin_flags.get())
                     : retain_tail
-                    ? strata::program::conv_cache::recent_tail_victim(stamps.data(), stamps.size(), o.prompt_cache,
-                                                                     tail_flags.get(), pin_flags.get())
+                    ? strata::program::conv_cache::spread_recent_tail_victim_v2(lens.data(), stamps.data(), stamps.size(),
+                                                                               o.prompt_cache, tail_flags.get(),
+                                                                               pin_flags.get())
                     : strata::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache,
                                                                    tail_flags.get(), pin_flags.get());
                 strata::program::conv_cache::forget_evicted_tail(tail_ckpt_len, is_tail[victim] != 0);
@@ -19334,6 +19335,9 @@ int main(int argc, char** argv) {
             const int64_t decode_look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
             const int64_t offload0 = drive.d.offload_entries;   // #588
             pcie_auto.mark(drive.d.ms_run, drive.d.multi_misses);   // the prompt's windows are not the decode's
+            // #879: with ckpt=0 no checkpoint_at() syncs the prompt boundary; make sure the prompt/refill/streamed-KV
+            // setup is quiescent before the first decode window (and any lazy graph capture) runs.
+            if (!req_ckpt) (void) cudaDeviceSynchronize();
             if (cancelled) finish = nf_hit ? "nonfinite" : "cancel";
             // ======== --pipeline-windows 2: the decode windows with the two cards overlapped ========
             // Stage 0 (the first card) runs window K+1 while stage 1 verifies window K, on the guess that K is accepted

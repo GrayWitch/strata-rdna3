@@ -4866,6 +4866,19 @@ bool Verifier::precapture_base(unsigned mask, std::string& err) {
         bool ok = true;
         for (int t = 1; ok && t <= v->max_t_ && t < 9; ++t)
             if (mask & (1u << t)) ok = v->capture(t, err);
+        // #879: mirror capture_all()'s N2 eager long-twin block: the long graphs a K/V switch dropped must be
+        // captured again while the device is quiescent, never lazily on first use inside the decode loop.
+        // Single-GPU runs never invoke pl_prepare() (which sets eager_long_), so gate on (eager_long_ || !tp_).
+        static const int64_t split_min = [] { const char* s = std::getenv("STRATA_TOPK_SPLIT_MIN"); return s ? (int64_t) std::atoll(s) : (int64_t) 0; }();
+        static const bool eager = [] { const char* s = std::getenv("STRATA_TOPK_SPLIT_EAGER"); return s == nullptr || std::atoi(s) != 0; }();
+        if (ok && split_min > 0 && eager && (v->eager_long_ || !v->tp_)) {
+            v->long_ = true;
+            v->ar_off_ = false;
+            for (int t = 1; ok && t <= v->max_t_ && t < 9; ++t)
+                if (mask & (1u << t)) ok = v->capture(t, err);
+            v->long_ = false;
+            v->ar_off_ = false;
+        }
         ok = ok && v->capture_commit(err);
         v->long_ = long_was;
         v->ar_off_ = ar_was;

@@ -118,4 +118,43 @@ inline size_t spread_victim(const int64_t* lens, const uint64_t* stamps, size_t 
     return eviction_victim(stamps, n, cap, tail, pinned);
 }
 
+/// The adjacent-recent-tail condition shared by the tail-spread policies:
+///   cap >= 3 && n >= 4 && tail[n-2] && stamps[n-1] > stamps[n-2]
+/// and at least one other unpinned non-root candidate (excluding n-2) exists.
+inline bool protect_adjacent_tail(const uint64_t* stamps, size_t n, int64_t cap, const bool* tail,
+                                  const bool* pinned) {
+    if (cap < 3 || n < 4 || tail == nullptr || !tail[n - 2] || stamps[n - 1] <= stamps[n - 2]) return false;
+    for (size_t i = 1; i + 1 < n; ++i) {
+        if (i == n - 2) continue;
+        if (!(pinned && pinned[i])) return true;
+    }
+    return false;
+}
+
+/// Tail-protecting geometric spread (v2): while protect_adjacent_tail() holds, the protected tail (n-2) is
+/// kept and the interior point whose removal merges the smallest gap measured against its own token
+/// length leaves: gap = (lens[i+1] - lens[i-1]) / lens[i].  In the GSQ 120K 30K->60K resume chain
+/// ([18432, 53760, 71424, 89088, 106752, 118528(tail), 122881]) this removes 106752 instead of 53760,
+/// keeping the mid-document anchor and avoiding the +47.16% early-60K regression.  Never root, newest,
+/// protected tail or pinned in the protected branch; without protection it is exactly spread_victim.
+inline size_t spread_recent_tail_victim_v2(const int64_t* lens, const uint64_t* stamps, size_t n, int64_t cap,
+                                           const bool* tail, const bool* pinned) {
+    if (protect_adjacent_tail(stamps, n, cap, tail, pinned)) {
+        if (tail != nullptr)
+            for (size_t i = 1; i + 1 < n; ++i)
+                if (i != n - 2 && tail[i] && !(pinned && pinned[i])) return i;
+        size_t v = n;
+        double best = 0;
+        for (size_t i = 1; i + 1 < n; ++i) {
+            if (i == n - 2) continue;
+            if (pinned && pinned[i]) continue;
+            if (lens[i] <= 0) continue;
+            const double gap = double(lens[i + 1] - lens[i - 1]) / double(lens[i]);
+            if (v == n || gap < best) { v = i; best = gap; }
+        }
+        if (v != n) return v;
+    }
+    return spread_victim(lens, stamps, n, cap, tail, pinned);
+}
+
 }  // namespace strata::program::conv_cache
