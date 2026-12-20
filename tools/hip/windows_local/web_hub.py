@@ -482,7 +482,11 @@ class HubController:
         model_keys = [m["key"] for m in models]
         prefs = load_preferences(ROOT, model_keys)
         if not prefs and models:
-            default_key = "GSQ" if "GSQ" in model_keys else models[0]["key"]
+            default_key = (
+                "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0"
+                if "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0" in model_keys
+                else models[0]["key"]
+            )
             prefs = {
                 "model": default_key,
                 "ctx": "128K",
@@ -838,7 +842,7 @@ class HubController:
         kind = core.inspect(main, ple)
         shared = False
         try:
-            gsq_ple = core.MODELS / "GSQ" / "ple.gguf"
+            gsq_ple = core.MODELS / "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0" / "ple.gguf"
             shared = gsq_ple.is_file() and ple.resolve() == gsq_ple.resolve() and kind == "Q8_0"
         except OSError:
             pass

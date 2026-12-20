@@ -19,7 +19,7 @@ class Model:
 # Presentation metadata is keyed by the model's declared name. It must never
 # be used to select an engine or infer runtime capabilities.
 _KNOWN = {
-    "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0": (0, "GSQ", "IQ3_XXS  ·  Q8_0", "jade"),
+    "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0": (0, "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0", "IQ3_XXS  ·  Q8_0", "jade"),
     "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0": (1, "Swift", "IQ3_S  ·  Q8_0", "indigo"),
     "Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0": (2, "GSQ Q4_K_S", "Q4_K_S  ·  Q8_0", "teal"),
     "Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL": (3, "Unsloth XL", "Q4_K_XL  ·  IQ4_NL", "blue"),
