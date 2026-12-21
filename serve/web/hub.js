@@ -104,10 +104,10 @@
       id: "ultra512",
       title: "超长资料极限模式",
       badge: "512K",
-      desc: "一次装入约 36 万汉字超长资料，推荐搭配 Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0（实测零门铃满分）。",
-      spec: "512K (≈36万字) · DFlash2 · 推荐 IQ3_XXS-PLE-Q8_0",
+      desc: "一次装入约 36 万汉字超长资料，推荐 Swift IQ3_S / IQ3_XXS（均实测 512K 零门铃满分）。",
+      spec: "512K (≈36万字) · DFlash2 · 推荐 Swift IQ3_S",
       cfg: {ctx: "512K", drafter: "dflash2", prefill: 6144, effort: "xhigh", suffix_draft: true},
-      preferModel: "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0",
+      preferModel: "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0",
     },
     {
       id: "light",
@@ -138,15 +138,18 @@
   };
 
   function modelBlurb(m) {
+    const nm = m.name || "";
     if (m.profile === "gsq") {
-      if ((m.name || "").toLowerCase().includes("abliterated")) return "无额外限制版本，速度与显存表现与 GSQ 主力一致。";
-      return "最全能主力：最省显存、全部专家常驻显存，且唯一实测通过 512K 超长文满分。";
+      if (nm.toLowerCase().includes("abliterated")) return "无额外限制版本，速度与显存表现与 IQ3_XXS 主力一致。";
+      return "显存余量最大：全部专家常驻零门铃，实测 512K 满分（270.7 tok/s）。";
     }
-    if (m.profile === "swift") return "生成速度最快（128K 自由文本 ~300 字/秒），高频聊天与 256K 长文极丝滑。";
-    if (m.profile === "kquants") return "更高精度 Q4_K_S 量化，推理质量与生成速度非常均衡。";
-    if (m.profile === "xl") return "满血高精度 Q4_K_XL，适合复杂工程代码、严谨分析与高质量长文写作。";
-    if ((m.name || "").includes("IQ4_XS")) return "轻量 4-bit 量化，占用空间更小、显存更宽裕。";
-    return "导入的 Qwen4 模型，已自动启用统一 RDNA3 AVX-512 + DFlash2 加速。";
+    if (m.profile === "swift") return "综合极速主力：100/100 满分，512K 实测 10,240 零门铃 300.2 tok/s、20/20 满分。";
+    if (m.profile === "kquants") return "Q4 档速度最高：512K 实测 243.6 tok/s、20/20 满分（注意后台别占太多显存）。";
+    if (m.profile === "xl") return "高精度 Q4_K_XL，适合复杂分析；32 GB 内存下建议日常 256K。";
+    if (nm.includes("ThinkingCap") && nm.includes("Q4_K_M")) return "Q4 高精度新主力：100/100 满分、推理凝练，512K 实测 205.8 tok/s（建议少开重型后台）。";
+    if (nm.includes("Swift") && nm.includes("Q4_K_M")) return "Q4 备选模型：短题略快（181 tok/s），实际内容 99/100。";
+    if (nm.includes("IQ4_XS")) return "轻量 4-bit 量化，占用空间更小、内存更宽裕。";
+    return "导入的 Qwen4 模型，已自动启用统一 RDNA3 AVX-512 + DFlash2 + 尾缓存 v2。";
   }
 
   function matchedPreset() {
@@ -351,25 +354,30 @@
     const ctx = hub.selected.ctx;
     const pf = Number(hub.selected.prefill);
     const prof = m ? m.profile : "generic";
-    const GSQ_KEY = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0";
-    const hasGsq = Boolean(s && (s.models || []).some((x) => x.key === GSQ_KEY));
+    const SWIFT_KEY = "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0";
+    const hasSwift = Boolean(s && (s.models || []).some((x) => x.key === SWIFT_KEY));
 
-    if (ctx === "512K" && prof !== "gsq") {
+    if (ctx === "512K" && (prof === "xl")) {
       tone = "warn";
-      msg = `提示：512K 超长上下文仅在 ${GSQ_KEY} 上实测 100% 零门铃满分通过；${m ? m.title : "当前模型"}在 512K 下显存与内存可能吃紧。`;
-      if (hasGsq) {
-        adviceAction = {label: "一键切到 IQ3_XXS-PLE-Q8_0", run: () => { hub.selected.model = GSQ_KEY; renderAll(); }};
+      msg = `提示：${m ? m.title : "当前模型"}在 512K 下 32 GB 物理内存接近满载，建议日常使用 256K，或切到 Swift IQ3_S / IQ3_XXS。`;
+      if (hasSwift) {
+        adviceAction = {label: "一键切到 Swift IQ3_S", run: () => { hub.selected.model = SWIFT_KEY; renderAll(); }};
       }
     } else if (pf === 8192 && (ctx === "256K" || ctx === "512K") && (prof === "xl" || prof === "kquants")) {
       tone = "warn";
       msg = `提示：256K/512K 下 8192 分块在大体积模型上会吃掉较多系统提交内存，建议改用 6144（速度几乎一致且零警告）。`;
       adviceAction = {label: "改为推荐 6144", run: () => { hub.selected.prefill = 6144; renderControls(); renderHero(); }};
-    } else if (ctx === "512K" && prof === "gsq") {
+    } else if (ctx === "512K" && (prof === "swift" || prof === "gsq")) {
       tone = "ok";
-      msg = `已就绪：GSQ + 512K（约 36 万汉字）实测 100% 零门铃全驻留，长文读取 3,519 tok/s，检索满分 20/20。`;
+      msg = prof === "swift"
+        ? `已就绪：Swift IQ3_S + 512K（约 36 万汉字）实测 10,240 零门铃，读取 4,423 tok/s、生成 300.2 tok/s、检索满分 20/20。`
+        : `已就绪：IQ3_XXS + 512K（约 36 万汉字）实测 10,240 零门铃，读取 3,519 tok/s、生成 270.7 tok/s、检索满分 20/20。`;
+    } else if (ctx === "512K") {
+      tone = "ok";
+      msg = `已就绪：512K 可正常加载；Q4_K_S / ThinkingCap Q4_K_M 均已实测 205–244 tok/s、20/20 满分，注意少开重型后台软件。`;
     } else if (hub.selected.kv === "q4_0") {
       tone = "warn";
-      msg = `已选 Q4 省显存 KV：在 UD-Q4_K_XL / GSQ Q4_K_S 的 256K 下可多省约 1.2 GB 显存装热专家；GSQ/Swift 已全驻留无需开启。长文精确细节可能略有折损。`;
+      msg = `已选 Q4 省显存 KV：在 Q4 档 256K/512K 下可多省显存装热专家；IQ3_S/IQ3_XXS 已全驻留无需开启。长文精确细节可能略有折损。`;
       adviceAction = {label: "恢复无损 INT8", run: () => { hub.selected.kv = "int8"; renderControls(); renderHero(); }};
     } else {
       const words = CTX_WORDS[ctx] || ctx;

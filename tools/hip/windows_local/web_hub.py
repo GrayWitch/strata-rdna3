@@ -442,14 +442,23 @@ class HubController:
                     max_ctx_rec = "512K"
                     res_tag = "全专家零门铃 (10240)"
                 elif prof_id == "swift":
-                    max_ctx_rec = "256K"
-                    res_tag = "256K 全驻留零门铃"
+                    max_ctx_rec = "512K"
+                    res_tag = "全专家零门铃 (10240)"
                 elif prof_id == "kquants":
-                    max_ctx_rec = "256K"
-                    res_tag = "自动弹性缓存 (~7690 槽)"
+                    max_ctx_rec = "512K"
+                    res_tag = "混合驻留 (~7780 槽)"
+                elif prof_id == "iq4":
+                    max_ctx_rec = "512K"
+                    res_tag = "混合驻留 (~7690 槽)"
                 elif prof_id == "xl":
                     max_ctx_rec = "256K"
-                    res_tag = "自动弹性缓存 (~6050 槽)"
+                    res_tag = "混合驻留 (~6100 槽)"
+                elif "ThinkingCap" in entry.name and "Q4_K_M" in entry.name:
+                    max_ctx_rec = "512K"
+                    res_tag = "混合驻留 (~6400 槽)"
+                elif "Swift" in entry.name and "Q4_K_M" in entry.name:
+                    max_ctx_rec = "256K"
+                    res_tag = "混合驻留 (~6030 槽)"
                 else:
                     max_ctx_rec = "256K"
                     res_tag = "自动弹性缓存"
