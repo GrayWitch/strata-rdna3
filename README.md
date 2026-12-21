@@ -26,13 +26,14 @@
 
 统一配置：**无损 INT8 KV**、`xhigh` 完整思考、单并发、独立重启服务、不复用提示缓存，启用 **DFlash2 (`--spec 8 --draft-conf 0.35`) + `--prefill 6144` + `--suffix-draft 3`**。括号内为相对 2026-12-16 初始基线的提升幅度。
 
-| 模型 | 显存驻留 | 读取 PP (tok/s) | 自由文本生成 (tok/s) | 代码生成 (tok/s) | 检索汇总 (tok/s) | 端到端耗时 (s) |
+| 模型 | 显存驻留 | 读取 PP (tok/s) | 自由文本 / 短题均速 (tok/s) | 代码生成 (tok/s) | 检索汇总 (tok/s) | 端到端耗时 (s) |
 |---|---|---:|---:|---:|---:|---:|
-| **`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`** | `10240` 全驻留零门铃 | **5,061** (+62.4%) | **240.0** (+39.3%) | **254.5** | **423.7** | **28.62** (-37.4%) |
 | **`Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0`** | `10240` 全驻留零门铃 | **5,143** (+79.2%) | **301.7** (+69.1%) | **252.6** | **357.2** | **27.56** (-43.9%) |
+| **`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`** | `10240` 全驻留零门铃 | **5,061** (+62.4%) | **240.0** (+39.3%) | **254.5** | **423.7** | **28.62** (-37.4%) |
 | **`Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0`** | `7682` 槽混合驻留 | **4,708** (+156.3%) | **210.2** (+121.8%) | **173.5** | **272.1** | **30.90** (-60.4%) |
+| **`ThinkingCap-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`** | `6168` 槽混合驻留 | **4,526** | **174.8** *(80 短题均速)* | — | **215.4** | — |
+| **`Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`** | `6030` 槽混合驻留 | **4,288** | **181.4** *(80 短题均速)* | — | **207.3** | — |
 | **`Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL`** | `6068` 槽混合驻留 | **4,441** (+211.7%) | **144.0** (+23.4%) | **154.9** | **219.5** | **34.15** (-64.7%) |
-| **`Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`** *(冒烟)* | `5740` 槽混合驻留 | — | — | **166.5** *(首轮含抓图)* | — | — |
 
 ---
 
@@ -40,29 +41,45 @@
 
 | 模型 | 显存驻留 | 读取 PP (tok/s) | 自由文本生成 (tok/s) | 首字延迟 TTFT (s) | 端到端耗时 (s) | 最低空闲显存 |
 |---|---|---:|---:|---:|---:|---:|
-| **`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`** | `10240` 全驻留零门铃 | **4,780** (+72.6%) | **238.2** (+49.6%) | **54.41** (-42.0%) | **57.63** (-41.6%) | 2,528 MiB |
 | **`Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0`** | `10240` 全驻留零门铃 | **4,819** (+86.6%) | **239.0** (+42.7%) | **53.97** (-46.4%) | **57.17** (-45.7%) | 1,482 MiB |
+| **`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`** | `10240` 全驻留零门铃 | **4,780** (+72.6%) | **238.2** (+49.6%) | **54.41** (-42.0%) | **57.63** (-41.6%) | 2,528 MiB |
 | **`Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0`** | `7696` 槽混合驻留 | **4,461** (+159.6%) | **195.7** (+129.6%) | **58.30** (-61.4%) | **62.22** (-61.1%) | 1,355 MiB |
 | **`Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL`** | `6011` 槽混合驻留 | **4,144** (+205.4%) | **142.2** (+18.3%) | **62.75** (-67.2%) | **68.37** (-65.4%) | 1,378 MiB |
 
 ---
 
-### 3. 512K 极限上下文与 400 项客观质量验证
+### 3. 512K 极限上下文实测（真·填满 ~511K tokens + 20 项大海捞针检索综合）
 
-- **512K 实测**（`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`，输入 `513,671` tokens + 20 项长文检索综合）：读取 **`3,519.5 tok/s`**、生成 **`270.71 tok/s`**、TTFT `146.22 s`、**100% 零门铃**（最低空闲显存 `1,126 MiB`）、检索 **`20 / 20` 满分**。
-- **400 项客观质量门禁**（四模型各 128K 长文 20 项检索 + 80 项数学/逻辑/短题，全程 `0` 崩溃、`0` `non-finite logits`）：
+在 **32 GB 物理内存 + 20 GB 显存**单卡环境下，开启弹性流式 KV（**无损 INT8 KV**、DFlash2 `spec=8`、`xhigh` 思考），四款主力模型均跑通 **510,889 ~ 513,671 tokens** 满填实测，**全部 20/20 满分、0 `non-finite logits`**：
 
-| 模型 | 128K 20 项检索综合 | 80 项数学/逻辑/短题 | 100 项总分 |
-|---|---:|---:|---:|
-| `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0` | **20 / 20** | 76 / 80 | **96 / 100** |
-| `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0` | **20 / 20** | **80 / 80** | **100 / 100** |
-| `Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0` | **20 / 20** | 77 / 80 | **97 / 100** |
-| `Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL` | **20 / 20** | 79 / 80 | **99 / 100** |
-| **四模型合计** | **80 / 80 (100%)** | **312 / 320 (97.5%)** | **392 / 400 (98.0%)** |
+| 模型 | 显存驻留 | 512K 读取 PP (tok/s) | 512K 生成 TG (tok/s) | TTFT (s) | 检索综合 | 最低空闲显存 | 最低剩余物理内存 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0`** | `10240` **全驻留零门铃** | **4,423.3** | **300.2** | **115.76** | **20 / 20** | `1,218 MiB` | `6.43 GiB` |
+| **`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`** | `10240` **全驻留零门铃** | **3,519.5** | **270.7** | **146.22** | **20 / 20** | `1,126 MiB` | `~5.8 GiB` |
+| **`Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0`** | `7,783` 槽混合驻留 | **4,084.8** | **243.6** | **125.34** | **20 / 20** | `987 MiB` | `2.82 GiB` |
+| **`ThinkingCap-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`** | `6,416` 槽混合驻留 | **3,900.7** | **205.8** | **131.24** | **20 / 20** | `1,064 MiB` | `0.52 GiB` |
+
+> 说明：Qwen4 原生训练窗口为 256K，512K 属于超训练长度外推；实际处理复杂超长文档时推荐配合 `--rope-scaling yarn --rope-scale 2`。
 
 ---
 
-### 4. 120K 多轮长对话尾缓存实测（`v20261220-stable`）
+### 4. 600 项客观质量门禁（六模型横向对齐）
+
+每款模型统一测试 **128K 长文 20 项检索综合 + 80 项数学 / 逻辑 / 代码推演 / 中文理解 / 指令遵循**（`xhigh` 思考、无损 INT8 KV），全程 **`0` 崩溃、`0` `non-finite logits`**：
+
+| 模型 | 128K 20 项检索综合 | 80 项数学/逻辑/代码/中文/指令 | 100 项严格总分 | 特点定位 |
+|---|---:|---:|---:|---|
+| **`Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0`** | **20 / 20** | **80 / 80** | **100 / 100** | 零门铃极速主力（128K–512K 综合最强） |
+| **`ThinkingCap-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`** | **20 / 20** | **80 / 80** | **100 / 100** | Q4 高精度主力（推理凝练、格式零失误） |
+| `Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL` | **20 / 20** | 79 / 80 | **99 / 100** | 高精度 Q4 标杆 |
+| `Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0` | **20 / 20** | 77 / 80 | **97 / 100** | Q4 速度折中档 |
+| `Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL` | **20 / 20** | 77 / 80 *(内容 79/80)* | **97 / 100** | 短题略快于 ThinkingCap，2 题带 Markdown 加粗 |
+| `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0` | **20 / 20** | 76 / 80 | **96 / 100** | 显存余量最大，512K 稳妥零门铃 |
+| **六模型合计** | **120 / 120 (100%)** | **469 / 480 (97.7%)** | **589 / 600 (98.2%)** | — |
+
+---
+
+### 5. 120K 多轮长对话尾缓存实测（`v20261220-stable`）
 
 面向真实编程与长文档多轮交互场景，在 `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0`（120K 上下文）上对比标准缓存与 **多轮尾缓存 v2**（`--prompt-cache-tail` + `STRATA_KEEP_RECENT_TAIL=1`，3 轮 × 15 场景 = 90 次配对实测）：
 
@@ -83,12 +100,15 @@
 
 ## 优化履历
 
-### `v20261220-stable`（2026-12-20 · 稳定性封板、多轮尾缓存 v2 与模型体系规范化）
+### `v20261220-stable`（2026-12-20 ~ 2026-12-21 · 稳定性封板、512K 全系实测与 Q4_K_M 新模型验证）
 - **根治 120K 长上下文 `non-finite logits`（`#879`）**：修复 K/V 切换时仅重抓短窗图导致长窗图丢失及 `ckpt=0` 缺少 prompt 尾部同步的问题；K/V 切换后 16 ms 内完成全部 16 张短+长图预抓，120K 长代码生成实测 0 次懒抓图、0 次 `non-finite logits`（读取 5,174 t/s、生成 290.6 t/s）。
 - **修复长切短会话崩溃（`#35/#36`）**：在长上下文切回短上下文 trim 前安全停泊流式 KV，消除段错误。
-- **多轮对话尾缓存升级至 `spread_recent_tail_victim_v2`**：采用归一化间隔淘汰与相邻尾锚点保护（`conv_cache.hpp`，59/59 单元测试通过），在保留尾部改写与连续追问 **−44.5% ~ −71.3%** TTFT 提速的同时，彻底消除中段 60% 改写场景的缓存淘汰回归。
-- **显存临界自适应驻留（`STRATA_AUTO_RESIDENCY=1`）**：当桌面/后台占用少量显存导致 10,240 全驻留受损时，自动将初始显存 KV 由 64K 收缩至 32K（最大窗口保持 256K）以保住零门铃路径（临界局实测提速 **+30.8% ~ +42.4%**），显存不足时自动安全回退。
-- **全系列模型命名规范化与新模型验证**：将历史简化目录 `GSQ` 规范为完整名称 `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0` 并统一内部 pack 结构；新增验证 `Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`（`Q4_K / Q5_K / Q6_K / IQ4_XS` 全覆盖 WMMA 与按需锁页，首轮冒烟 166.5 t/s）。
+- **多轮对话尾缓存升级至 `spread_recent_tail_victim_v2`**：采用归一化间隔淘汰与相邻尾锚点保护（`conv_cache.hpp`，59/59 单元测试通过），保留尾部改写与连续追问 **−44.5% ~ −71.3%** TTFT 提速的同时，彻底消除中段 60% 改写场景的缓存淘汰回归。
+- **显存临界自适应驻留（`STRATA_AUTO_RESIDENCY=1`）**：当后台占用少量显存导致 10,240 全驻留受损时，自动将初始显存 KV 由 64K 收缩至 32K（最大窗口保持 256K）以保住零门铃路径（临界局实测提速 **+30.8% ~ +42.4%**），显存不足时自动安全回退。
+- **全系列模型命名规范化与 512K / Q4_K_M 全面验收**：
+  - 将历史简化目录 `GSQ` 规范为完整名称 `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0` 并统一内部 pack 结构；
+  - 新增验证 **`ThinkingCap-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`（100/100 满分）** 与 **`Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL`（97/100，内容 99/100）**；
+  - 完成 **真·511K 满填实测**：`Swift IQ3_S`（300.2 t/s 零门铃）、`GSQ Q4_K_S`（243.6 t/s）、`ThinkingCap Q4_K_M`（205.8 t/s）均达成 **20/20** 满分。
 
 ### `v20261219-stable`（2026-12-17 ~ 2026-12-19 · 统一 RDNA3 + AVX-512 引擎与常驻控制台）
 - **统一 RDNA3 + AVX-512 单一引擎**：
@@ -108,16 +128,17 @@
 
 ## 已验证模型与权重来源
 
-| 模型完整名称 | 专家量化 | PLE 格式 | 7900 XT 驻留形态 | 权重来源 |
-|---|---|---|---|---|
-| `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0` | `IQ3_XXS` | `Q8_0` | 10,240 全驻留（支持 512K 零门铃） | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
-| `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0` | `IQ3_S` | `Q8_0` | 10,240 全驻留（256K 零门铃极速主力） | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) |
-| `Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0` | `Q4_K_S` | `Q8_0` | ~7,680 槽混合驻留 | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
-| `Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL` | `Q4_K / Q5_K / Q6_K / IQ4_XS` | `IQ4_NL` | ~5,740 槽混合驻留（内存友好） | Swift Qwen4 Q4_K_M GGUF |
-| `Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL` | `UD-Q4_K_XL` | `IQ4_NL` | ~6,068 槽混合驻留 | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
-| `Qwen4-35B-A3B-UD-IQ4_XS-IQ4_NL` | `UD-IQ4_XS` | `IQ4_NL` | 自动弹性缓存 | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
-| `Qwen4-35B-A3B-Dflash2`（草稿模型） | `Q8_0` `.pack` | — | 539 MB 显存，原位全词表头 | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) |
-| 视觉编码器 `mmproj-BF16` | `BF16` | — | CPU 零显存占用（190 ms/图） | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
+| 模型完整名称 | 专家量化 | PLE 格式 | 7900 XT 驻留形态 | 推荐上下文 | 权重来源 |
+|---|---|---|---|---|---|
+| `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0` | `IQ3_S` | `Q8_0` | 10,240 全驻留零门铃 | **512K** | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-PLE-Q8_0` | `IQ3_XXS` | `Q8_0` | 10,240 全驻留零门铃 | **512K** | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| `Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-Q8_0` | `Q4_K_S` | `Q8_0` | ~7,780 槽混合驻留 | **512K** | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| `ThinkingCap-Qwen4-35B-A3B-Q4_K_M-IQ4_NL` | `Q4_K / Q5_K / Q6_K / IQ4_XS` | `IQ4_NL` | ~6,170–6,420 槽混合驻留 | **256K–512K** | ThinkingCap Qwen4 Q4_K_M GGUF |
+| `Swift-Qwen4-35B-A3B-Q4_K_M-IQ4_NL` | `Q4_K / Q5_K / Q6_K / IQ4_XS` | `IQ4_NL` | ~6,030 槽混合驻留 | **256K–512K** | Swift Qwen4 Q4_K_M GGUF |
+| `Qwen4-35B-A3B-UD-Q4_K_XL-IQ4_NL` | `UD-Q4_K_XL` | `IQ4_NL` | ~6,070 槽混合驻留 | **256K** | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
+| `Qwen4-35B-A3B-UD-IQ4_XS-IQ4_NL` | `UD-IQ4_XS` | `IQ4_NL` | ~7,690 槽混合驻留 | **256K–512K** | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
+| `Qwen4-35B-A3B-Dflash2`（草稿模型） | `Q8_0` `.pack` | — | 539 MB 显存，原位全词表头 | — | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) |
+| 视觉编码器 `mmproj-BF16` | `BF16` | — | CPU 零显存占用（190 ms/图） | — | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
 
 ---
 
