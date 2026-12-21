@@ -225,6 +225,7 @@
       ready: ["st-badge--generating", "运行中 · 已就绪"],
       stopping: ["st-badge--queued", "正在停止…"],
       importing: ["st-badge--reading", s.import_step || "导入中…"],
+      probing: ["st-badge--reading", s.probe_step || "自检中…"],
       error: ["st-badge--error", "异常"],
     };
     const [bcls, btxt] = badgeMap[st] || ["", st];
@@ -244,7 +245,7 @@
           hl.wmma_layers ? `WMMA ${hl.wmma_layers} 层` : null,
         ].filter(Boolean).join(" · ");
         $("hub-hero-sub").textContent = `当前正在运行（${active.ctx} · prefill ${active.prefill} · ${active.effort}）${extra ? " — " + extra : ""}`;
-      } else if (st === "starting") {
+      } else if (st === "starting" || st === "probing") {
         $("hub-hero-sub").textContent = s.state_message || "正在加载权重并捕获 HIP 图…";
       } else if (st === "error" && s.last_error) {
         $("hub-hero-sub").textContent = s.last_error;
@@ -259,12 +260,17 @@
     const chatBtn = $("hub-chat-btn");
     const stopBtn = $("hub-stop-btn");
     const impBtn = $("hub-import-btn");
+    const probeBtn = $("hub-probe-btn");
 
-    const busyTransition = st === "starting" || st === "stopping" || st === "importing";
+    const busyTransition = st === "starting" || st === "stopping" || st === "importing" || st === "probing";
     startBtn.disabled = busyTransition || !m;
     impBtn.disabled = busyTransition;
     impBtn.title = st === "ready" ? "打开导入向导（可先校验文件，导入前需先停止当前模型）" : "导入原始 Qwen4 GGUF 模型";
-    stopBtn.hidden = !(st === "ready" || st === "starting");
+    if (probeBtn) {
+      probeBtn.disabled = busyTransition || st === "ready" || !m;
+      probeBtn.title = st === "ready" ? "运行自检前请先停止当前模型" : "自动探测当前模型在当前硬件下支持的最佳上下文与速度（约 1 分钟）";
+    }
+    stopBtn.hidden = !(st === "ready" || st === "starting" || st === "probing");
     stopBtn.disabled = st === "stopping";
     chatBtn.hidden = st !== "ready";
 
@@ -357,7 +363,16 @@
     const SWIFT_KEY = "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-Q8_0";
     const hasSwift = Boolean(s && (s.models || []).some((x) => x.key === SWIFT_KEY));
 
-    if (ctx === "512K" && (prof === "xl")) {
+    const CTX_RANK = {"32K": 32, "64K": 64, "96K": 96, "104K": 104, "128K": 128, "256K": 256, "512K": 512};
+    const probeRec = m && m.probe && m.probe.recommended ? m.probe.recommended : null;
+    if (probeRec && (CTX_RANK[ctx] || 0) > (CTX_RANK[probeRec.ctx] || 0)) {
+      tone = "warn";
+      msg = `自检提示：当前所选 ${ctx} 高于本机实测推荐上限 ${probeRec.ctx}（${probeRec.reason}）。`;
+      adviceAction = {label: `套用推荐 ${probeRec.ctx}`, run: () => { hub.selected.ctx = probeRec.ctx; renderControls(); renderHero(); }};
+    } else if (probeRec && ctx === probeRec.ctx) {
+      tone = probeRec.safe ? "ok" : "warn";
+      msg = `${probeRec.reason}（测于 ${m.probe.timestamp || "近期"}）。`;
+    } else if (ctx === "512K" && (prof === "xl")) {
       tone = "warn";
       msg = `提示：${m ? m.title : "当前模型"}在 512K 下 32 GB 物理内存接近满载，建议日常使用 256K，或切到 Swift IQ3_S / IQ3_XXS。`;
       if (hasSwift) {
@@ -422,7 +437,7 @@
       const running = m.key === activeKey;
       const runBadge = running
         ? `<span class="st-badge ${s.state === "ready" ? "st-badge--generating" : "st-badge--reading"}">${s.state === "ready" ? "运行中" : "加载中"}</span>`
-        : `<span class="mcard__tag">推荐 ≤ ${esc(m.max_ctx_rec)}</span>`;
+        : `<span class="mcard__tag">${m.probe && m.probe.recommended ? "已测 · " : ""}推荐 ≤ ${esc(m.max_ctx_rec)}</span>`;
       return `<div class="mcard" data-key="${esc(m.key)}" data-selected="${sel}" tabindex="0" role="button">
         <div class="mcard__head">
           <div class="mcard__icon" data-theme="${esc(m.theme)}">${esc(modelInitials(m))}</div>
@@ -706,6 +721,24 @@
   $("hub-model-chip").onclick = () => window.StrataApp && window.StrataApp.showTab("models");
   $("hub-start-btn").onclick = () => doStart();
   $("hub-stop-btn").onclick = () => doStop();
+  const probeBtnEl = $("hub-probe-btn");
+  if (probeBtnEl) {
+    probeBtnEl.onclick = async () => {
+      const m = currentModelObj();
+      if (!m) return;
+      try {
+        await hubFetch("/hub/probe", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({model: m.key}),
+        });
+        notify("info", "已开始快速自检", `正在探测 ${m.title} 的上下文上限与速度，可在下方日志查看实时进度。`, 4500);
+        syncState();
+      } catch (e) {
+        notify("error", "无法启动自检", String(e.message || e), 5000);
+      }
+    };
+  }
   $("hub-quick-stop").onclick = () => doStop();
   $("hub-chat-btn").onclick = () => window.StrataApp && window.StrataApp.showTab("chat");
   $("chat-quick-start").onclick = () => doStart();

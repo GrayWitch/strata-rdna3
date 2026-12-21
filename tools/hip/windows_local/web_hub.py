@@ -178,6 +178,10 @@ class HubController:
         self.started_at: float | None = None
         self.ready_at: float | None = None
         self.import_step = ""
+        self.probe_step = ""
+        self.probe_model = ""
+        self.probe_proc: subprocess.Popen[Any] | None = None
+        self._probe_cancel = threading.Event()
 
         self._log_seq = 0
         self._logs: collections.deque[dict[str, Any]] = collections.deque(maxlen=600)
@@ -415,6 +419,8 @@ class HubController:
             GGUFFile = None
 
         out: list[dict[str, Any]] = []
+        import model_probe
+        probes = model_probe.load_all(ROOT)
         for entry in entries:
             cached = None if refresh else self._model_meta_cache.get(entry.key)
             if cached is None:
@@ -473,6 +479,15 @@ class HubController:
                     "has_mtp": (mtp / "experts.bin").is_file(),
                 }
                 self._model_meta_cache[entry.key] = cached
+            rec_probe = probes.get(entry.key) if isinstance(probes.get(entry.key), dict) else None
+            probe_rec = rec_probe.get("recommended") if rec_probe and isinstance(rec_probe.get("recommended"), dict) else None
+            eff_max_ctx = probe_rec["ctx"] if probe_rec and probe_rec.get("ctx") else cached["max_ctx_rec"]
+            eff_res_tag = cached["resident_tag"]
+            if probe_rec:
+                if probe_rec.get("zero_doorbell"):
+                    eff_res_tag = f"已测零门铃 ({probe_rec.get('slots') or 10240})"
+                elif probe_rec.get("slots"):
+                    eff_res_tag = f"已测 {probe_rec['slots']} 槽"
             out.append(
                 {
                     "key": entry.key,
@@ -482,6 +497,9 @@ class HubController:
                     "family": entry.family,
                     "theme": entry.theme,
                     **cached,
+                    "max_ctx_rec": eff_max_ctx,
+                    "resident_tag": eff_res_tag,
+                    "probe": rec_probe,
                 }
             )
         return out
@@ -523,6 +541,8 @@ class HubController:
                 "state_message": self.state_message,
                 "last_error": self.last_error,
                 "import_step": self.import_step,
+                "probe_step": self.probe_step,
+                "probe_model": self.probe_model,
                 "active": dict(self.active_params) if self.active_params else None,
                 "highlights": dict(self._engine_highlights),
                 "prefs": prefs,
@@ -559,6 +579,19 @@ class HubController:
             self._logs.clear()
 
     def stop_engine(self, reason: str = "已停止服务") -> dict[str, Any]:
+        with self.lock:
+            if self.state == "probing":
+                self._probe_cancel.set()
+                p_proc = self.probe_proc
+                self.state_message = "正在取消自检并释放显存…"
+            else:
+                p_proc = None
+        if p_proc is not None:
+            try:
+                kill_tree(p_proc.pid)
+            except Exception:
+                pass
+            return {"ok": True, "state": "stopping"}
         with self.lock:
             proc = self.proc
             if proc is None:
@@ -600,8 +633,8 @@ class HubController:
 
     def start_engine(self, params: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
-            if self.state == "importing":
-                raise ValueError("当前正在导入 GGUF 模型，请等待导入完成。")
+            if self.state in ("importing", "probing"):
+                raise ValueError("当前正在执行导入或自检任务，请等待完成或先点击停止。")
 
         models = {m["key"]: m for m in self.list_models()}
         key = str(params.get("model") or "").strip()
@@ -866,6 +899,68 @@ class HubController:
             "enough_space": free_bytes >= need_bytes,
         }
 
+    def start_probe(self, model_key: str) -> dict[str, Any]:
+        models = {m["key"]: m for m in self.list_models()}
+        key = str(model_key or "").strip()
+        if key not in models:
+            raise ValueError(f"未找到模型：{key}")
+        with self.lock:
+            if self.state in ("starting", "ready", "importing", "probing", "stopping"):
+                raise ValueError("请先停止当前运行的模型（或等待当前任务完成）后再运行自检。")
+            self.state = "probing"
+            self.probe_model = key
+            self.probe_step = "准备自检…"
+            self.state_message = f"正在自检 {models[key]['title']}…"
+            self.last_error = ""
+            self._probe_cancel = threading.Event()
+            cancel_ev = self._probe_cancel
+
+        self._log(f"开始硬件/上下文快速自检：{key}", "probe")
+
+        def _worker() -> None:
+            import model_probe
+
+            def _set_proc(p: subprocess.Popen[Any] | None) -> None:
+                with self.lock:
+                    self.probe_proc = p
+
+            def _set_step(msg: str) -> None:
+                with self.lock:
+                    self.probe_step = msg
+                    self.state_message = f"{models[key]['title']}：{msg}"
+
+            try:
+                entry = model_probe.run_probe(
+                    ROOT,
+                    core,
+                    key,
+                    cancel_event=cancel_ev,
+                    on_log=lambda m: self._log(m, "probe"),
+                    on_step=_set_step,
+                    on_proc=_set_proc,
+                )
+                with self.lock:
+                    self.probe_proc = None
+                    self.probe_model = ""
+                    self.probe_step = ""
+                    self._model_meta_cache.clear()
+                    self.state = "stopped"
+                    self.state_message = entry["recommended"]["reason"]
+            except Exception as exc:
+                with self.lock:
+                    self.probe_proc = None
+                    self.probe_model = ""
+                    self.probe_step = ""
+                    self.state = "stopped" if cancel_ev.is_set() else "error"
+                    self.last_error = "" if cancel_ev.is_set() else str(exc)
+                    self.state_message = "自检已取消" if cancel_ev.is_set() else f"自检未完成：{exc}"
+                self._log(f"自检结束：{exc}", "probe")
+            finally:
+                self._refresh_device(force=True)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "state": "probing", "model": key}
+
     def start_import(self, main_path: str, ple_path: str) -> dict[str, Any]:
         info = self.inspect_gguf(main_path, ple_path)
         if not info["enough_space"]:
@@ -1074,6 +1169,8 @@ class HubHandler(BaseHTTPRequestHandler):
                     self._json(200, HUB.inspect_gguf(str(body.get("main") or ""), str(body.get("ple") or "")))
                 elif path == "/hub/import":
                     self._json(200, HUB.start_import(str(body.get("main") or ""), str(body.get("ple") or "")))
+                elif path == "/hub/probe":
+                    self._json(200, HUB.start_probe(str(body.get("model") or "")))
                 elif path == "/hub/refresh-models":
                     self._json(200, {"ok": True, "models": HUB.list_models(refresh=True)})
                 elif path == "/hub/open-folder":
