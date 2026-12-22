@@ -1319,6 +1319,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                 }
             }
             all_resident_ = all_ok;
+#if __has_include("strata/core/geometry_selected.hpp")
+            // [nicejunjie 352ec7f29] one card whose missing experts all have virtual slots
+            // runs the zero-doorbell graph instead of falling back to doorbell on every window.
+            if (!all_ok && !tp_ && hits.virt_off != nullptr && hits.n_virt >= g.n_layers * g.n_expert) all_resident_ = true;
+#endif
         }
     }
     if (g_side_mixer() > 0 &&

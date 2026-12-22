@@ -30,7 +30,13 @@ __device__ __forceinline__ uint32_t ld32u(const uint8_t* p) {   // gfx11: unalig
     return *reinterpret_cast<const uint32_t*>(p);
 }
 
+#if __has_include("strata/core/geometry_selected.hpp")
+// [nicejunjie 9c0811eeb] NC 8: unroll 1 - with 2 the compiler drops the unroll at 8 columns
+// and runs latency-bound (~2.5x slower on 248320-row head); bitwise identical per-column order.
+template <int NC, int UNR = (NC == 8 ? 1 : NC <= 2 ? 5 : NC <= 4 ? 3 : 2)>
+#else
 template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : 2)>
+#endif
 __global__ void __launch_bounds__(256) rdna_q6k_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
                                                        float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     const int lane = threadIdx.x & 31;
@@ -102,7 +108,12 @@ template <> struct KFmt<13> { static constexpr int B = 176; };
 template <> struct KFmt<23> { static constexpr int B = 136; };
 template <> struct KFmt<21> { static constexpr int B = 110; };   // IQ3_S: d, qs[64], qh[8], signs[32], scales[4]
 
+#if __has_include("strata/core/geometry_selected.hpp")
+// [nicejunjie 9c0811eeb] NC 8: unroll 1, as rdna_q6k_kernel (bitwise identical)
+template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : NC == 8 ? 1 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>
+#else
 template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>
+#endif
 __global__ void __launch_bounds__(256) rdna_kq_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
                                                       float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     constexpr int BB_ = KFmt<FMT>::B;
