@@ -170,7 +170,11 @@ def config(key,ctx=106496,spec=4,effort='xhigh',*,local_launch=False,use_tuning=
  kv_mode=str(kv or 'int8').strip().lower()
  if kv_mode not in ('int8','q4_0'):kv_mode='int8'
  if kv_mode=='q4_0':reason+='；手动启用 Q4 KV 缓存（--kv q4_0，更省显存但有轻微长文精度折损）'
- args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv',kv_mode,'--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots','0','--spec',str(eff_spec)]
+ conv_slots=max(0,int(os.environ.get('STRATA_LOCAL_CONV_CACHE_SLOTS','2')))
+ args=[item for k,v in paths.items() for item in (k,str(v))]+['--expert-cache',cache,'--prefill',str(prefill),'--max-context',str(int(ctx)),'--kv',kv_mode,'--vram-reserve-mib','2048','--kv-grow','--conversation-cache-slots',str(conv_slots),'--spec',str(eff_spec)]
+ if conv_slots>0:
+  args+=['--conversation-cache-min-tokens','2048','--conversation-cache-min-free-mib','3072','--conversation-cache-park-gain','1024']
+  reason+=f'；启用多会话停泊缓存（{conv_slots} 槽，≥2048 tok，保底 3 GiB 空闲内存）'
  use_tail_cache=os.environ.get('STRATA_LOCAL_PROMPT_CACHE_TAIL','1')!='0'
  if use_tail_cache:
   args+=['--prompt-cache-tail']
